@@ -4,7 +4,7 @@ import 'package:go_router/go_router.dart';
 import '../../../core/repositories/social_repository.dart';
 import '../../../core/utils/error_message.dart';
 import '../../../shared/widgets/app_page.dart';
-import '../../../shared/widgets/cos_ui.dart';
+import 'circle_invite_link.dart';
 import '../../../shared/widgets/cos_illustration.dart';
 import 'friendship_widgets.dart' show refreshFriendships;
 
@@ -31,14 +31,17 @@ class _JoinCirclePageState extends ConsumerState<JoinCirclePage> {
             children: [
               const CosIllustration(height: 144),
               const SizedBox(height: 16),
-              const CosSectionHeader(
-                title: '一起加入小圈圈',
-                icon: Icons.diversity_3_outlined,
+              Text(
+                '一起加入小圈圈',
+                textAlign: TextAlign.center,
+                style: Theme.of(
+                  context,
+                ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w900),
               ),
               const SizedBox(height: 16),
-              SelectableText(
-                '邀請碼 ${widget.inviteCode}',
-                textAlign: TextAlign.center,
+              CircleInviteLink(
+                url:
+                    'https://coscircle.app/join/${Uri.encodeComponent(widget.inviteCode)}',
               ),
               if (_error != null)
                 Padding(

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Inspect the actual archived App, signed entitlements, and credential boundaries."""
-import argparse, json, plistlib, subprocess
+import argparse, json, plistlib, subprocess, re
 from pathlib import Path
 parser=argparse.ArgumentParser();parser.add_argument('--build-number',default='8');args=parser.parse_args()
 root=Path(__file__).resolve().parents[2]
@@ -14,11 +14,15 @@ i=plistlib.loads((app/'Info.plist').read_bytes())
 e=plistlib.loads(run(['codesign','-d','--entitlements',':-',str(app)]))
 f=plistlib.loads((app/'GoogleService-Info.plist').read_bytes())
 assert i['CFBundleIdentifier']=='com.hikakineame.coscircle'
-assert i['CFBundleShortVersionString']=='1.0.1' and i['CFBundleVersion']==args.build_number
+package_version=re.search(r'^version:\s*(\d+\.\d+\.\d+)\+\d+\s*$',(root/'pubspec.yaml').read_text(),re.M)
+assert package_version is not None
+assert i['CFBundleShortVersionString']==package_version.group(1) and i['CFBundleVersion']==args.build_number
 assert i['ITSAppUsesNonExemptEncryption'] is False
 assert e['application-identifier']=='UF6P9B6PBV.com.hikakineame.coscircle'
 assert e['com.apple.developer.team-identifier']=='UF6P9B6PBV'
 assert e['aps-environment']=='production' and e['com.apple.developer.applesignin']==['Default']
+assert e['com.apple.developer.associated-domains']==['applinks:coscircle.app']
+assert any('coscircle' in u.get('CFBundleURLSchemes',[]) for u in i['CFBundleURLTypes'])
 assert not e.get('get-task-allow',False)
 assert f['PROJECT_ID']=='coscircle' and f['GOOGLE_APP_ID']=='1:659745646640:ios:a84bca0915d81b178965f5'
 for p in app.rglob('*'):
@@ -32,6 +36,6 @@ for binary in binaries:
     if binary.is_file():
         assert b'requestAlwaysAuthorization' not in run(['strings',str(binary)]), 'Unused Always location permission API in ' + binary.name
 assert 'location' not in i.get('UIBackgroundModes',[]),'Background location must remain disabled'
-result={'bundle':i['CFBundleIdentifier'],'version':i['CFBundleShortVersionString'],'build':i['CFBundleVersion'],'team':e['com.apple.developer.team-identifier'],'apsEnvironment':e['aps-environment'],'appleLogin':True,'signatureVerified':True,'firebaseProject':f['PROJECT_ID'],'serverCredentialsAbsent':True,'pushDeliveryTested':False,'nativeAppleAuthorizationTested':False,'alwaysLocationApiAbsent':True}
+result={'bundle':i['CFBundleIdentifier'],'version':i['CFBundleShortVersionString'],'build':i['CFBundleVersion'],'team':e['com.apple.developer.team-identifier'],'apsEnvironment':e['aps-environment'],'appleLogin':True,'signatureVerified':True,'firebaseProject':f['PROJECT_ID'],'serverCredentialsAbsent':True,'pushDeliveryTested':False,'nativeAppleAuthorizationTested':False,'associatedDomains':['applinks:coscircle.app'],'inviteScheme':True,'alwaysLocationApiAbsent':True}
 (root/'build/private/ios/artifact-verification.json').write_text(json.dumps(result,indent=2))
 print(json.dumps(result))

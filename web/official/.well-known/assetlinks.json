@@ -1,0 +1,17 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.hikakineame.coscircle",
+      "sha256_cert_fingerprints": [
+        "C4:5A:49:2D:17:EA:20:2F:59:48:18:34:F0:FA:19:54:AB:27:AA:F2:5D:E7:DD:2C:9F:E7:3A:77:64:5F:9E:5A",
+        "87:B0:B5:2E:EF:33:BF:E5:70:D0:02:2E:2F:B4:2C:85:66:30:DF:33:70:01:5D:4B:33:A3:A0:09:F0:6B:B0:C3",
+        "37:77:11:25:CA:5B:34:09:B5:50:20:19:98:B2:EA:2B:D9:3D:CE:4F:E5:BC:5B:46:3E:F3:44:82:8F:03:F4:1A",
+        "DC:7A:45:36:3D:F2:3B:A2:1D:05:84:5F:86:F0:8C:57:09:55:BE:DC:25:B8:6E:B8:50:07:D8:0F:39:58:B7:A1"
+      ]
+    }
+  }
+]

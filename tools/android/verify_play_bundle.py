@@ -20,7 +20,7 @@ if not bundletool:
 java = Path(os.environ['JAVA_HOME']) / 'bin' if os.environ.get('JAVA_HOME') else Path(shutil.which('java')).resolve().parent
 
 def run(command):
-    return subprocess.check_output(command, stderr=subprocess.STDOUT)
+    return subprocess.check_output(command, stderr=subprocess.PIPE)
 
 verified = run([str(java / 'jarsigner'), '-verify', str(bundle)]).decode()
 if 'jar verified.' not in verified:

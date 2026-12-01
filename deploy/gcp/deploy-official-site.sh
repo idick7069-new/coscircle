@@ -13,6 +13,8 @@ cp -R "$root/web/official/." "$work/site/official/"
 for file in index.html android-testing.html privacy.html terms.html child-safety.html delete-account.html delete-account.js legal.css; do
   cp "$root/web/official/$file" "$work/site/$file"
 done
+cp -R "$root/web/official/.well-known" "$work/site/.well-known"
+cp "$root/web/official/join.html" "$work/site/join.html"
 archive="coscircle-official-${release_id}.tar.gz"
 COPYFILE_DISABLE=1 tar -C "$work/site" -czf "$work/$archive" .
 gcloud compute scp "$work/$archive" "$vm:/tmp/$archive" --zone "$zone" --project "$GCP_PROJECT" --account "$GCP_ACCOUNT"

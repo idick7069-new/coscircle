@@ -56,6 +56,8 @@ rsync -a \
 mkdir -p "${TMP_DIR}/web/official"
 rsync -a web/official/ "${TMP_DIR}/web/official/"
 cp web/official/index.html "${TMP_DIR}/web/index.html"
+cp -R web/official/.well-known "${TMP_DIR}/web/.well-known"
+cp web/official/join.html "${TMP_DIR}/web/join.html"
 rsync -a web/official/android-testing.html web/official/privacy.html web/official/terms.html web/official/child-safety.html \
   web/official/delete-account.html web/official/delete-account.js \
   web/official/legal.css "${TMP_DIR}/web/"

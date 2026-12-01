@@ -17,7 +17,10 @@ API = 'https://coscircle.app/api'
 parser = argparse.ArgumentParser()
 parser.add_argument('--unsigned', action='store_true', help='Compile only; cannot upload or install this artifact.')
 parser.add_argument('--prepare-config', action='store_true', help='Validate Firebase and write private Dart configuration without building.')
-parser.add_argument('--build-number', type=int, default=8)
+package_version = re.search(r'^version:\s*(\d+\.\d+\.\d+)\+(\d+)\s*$', (Path(__file__).resolve().parents[2] / 'pubspec.yaml').read_text(), re.M)
+if package_version is None:
+    raise SystemExit('pubspec.yaml must declare version: major.minor.patch+build')
+parser.add_argument('--build-number', type=int, default=int(package_version.group(2)))
 args = parser.parse_args()
 if args.build_number < 1:
     parser.error('build number must be positive')
@@ -69,7 +72,7 @@ if not args.unsigned:
     command = [str(flutter), 'build', 'ipa', '--release', '--export-options-plist=' + str(options)]
 else:
     command = [str(flutter), 'build', 'ios', '--release', '--no-codesign']
-command += ['--target=lib/main.dart', '--build-name=1.0.1', '--build-number=' + str(args.build_number),
+command += ['--target=lib/main.dart', '--build-name=' + package_version.group(1), '--build-number=' + str(args.build_number),
             '--dart-define=API_BASE_URL=' + API, '--dart-define=PUBLIC_APP_URL=https://coscircle.app/app',
             '--dart-define=ENABLE_ACCOUNT_SAFETY=true', '--dart-define=ENABLE_LINE_LOGIN=true',
             '--dart-define=ENABLE_APPLE_LOGIN=true']

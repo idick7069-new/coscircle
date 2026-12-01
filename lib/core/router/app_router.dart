@@ -2,6 +2,7 @@ import 'package:go_router/go_router.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/material.dart';
 import '../api/api_client.dart';
+import '../utils/circle_invite_link.dart';
 import '../../features/settings/presentation/settings_page.dart';
 import '../../features/feed/presentation/feed_page.dart';
 import '../services/auth_state.dart';
@@ -27,6 +28,10 @@ final appRouter = GoRouter(
   initialLocation: '/login',
   refreshListenable: sessionExpired,
   redirect: (context, state) async {
+    final invitePath = circleInvitePath(state.uri);
+    if (invitePath != null && state.uri.toString() != invitePath) {
+      return invitePath;
+    }
     final publicRoute =
         [
           '/login',

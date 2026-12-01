@@ -14,6 +14,7 @@ import '../../../shared/widgets/cos_ui.dart';
 import '../../../shared/widgets/mimi_mascot.dart';
 import '../../../core/providers/friendship_providers.dart';
 import 'friendship_widgets.dart';
+import 'circle_invite_link.dart';
 import 'partner_discovery_page.dart';
 import '../../../core/providers/partner_discovery_providers.dart';
 import '../../../core/providers/same_work_providers.dart';
@@ -1171,9 +1172,10 @@ class _CircleCardState extends State<_CircleCard> {
                 highlighted: true,
               ),
               const SizedBox(height: 12),
-              SelectableText(
-                circle.inviteUrl.isEmpty ? circle.inviteCode : circle.inviteUrl,
-                textAlign: TextAlign.center,
+              CircleInviteLink(
+                url: circle.inviteUrl.isEmpty
+                    ? 'https://coscircle.app/join/${Uri.encodeComponent(circle.inviteCode)}'
+                    : circle.inviteUrl,
               ),
               const SizedBox(height: 14),
               SizedBox(
@@ -1327,12 +1329,7 @@ class _CircleInviteBand extends StatelessWidget {
                   ),
                   if (circle.inviteUrl.isNotEmpty) ...[
                     const SizedBox(height: 6),
-                    Text(
-                      circle.inviteUrl,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
+                    CircleInviteLink(url: circle.inviteUrl, maxLines: 1),
                   ],
                 ],
               ),

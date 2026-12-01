@@ -1,3 +1,4 @@
+import {circleInviteUrl} from './circle-invite-link.js';
 import {normalizeWorkName} from './work-catalog.js';
 import {createFeedService,registerFeedRoutes,registerFeedAdminRoutes,feedMediaAccess} from './social-feed.js';
 import {browserSessionBoundary,registerBrowserSessions,setSessionCookie} from './browser-session.js';
@@ -1364,7 +1365,7 @@ app.get('/api/circles', async (req, res, next) => {
     res.json(
       rows.map((row) => ({
         ...row,
-        inviteUrl: `${publicAppBaseUrl(req)}/#/join/${row.inviteCode}`,
+        inviteUrl: circleInviteUrl(publicAppBaseUrl(req), row.inviteCode),
         members: membersByCircle.get(String(row.id)) ?? [],
       })),
     );
@@ -1381,7 +1382,7 @@ app.post('/api/circles', async (req, res, next) => {
     const normalizedName = String(name ?? '').trim();
     if (!normalizedName) return res.status(400).json({ error: 'circle_name_required' });
     const inviteCode = await createInviteCode(connection);
-    const inviteUrl = `${publicAppBaseUrl(req)}/#/join/${inviteCode}`;
+    const inviteUrl = circleInviteUrl(publicAppBaseUrl(req), inviteCode);
 
     await connection.beginTransaction();
     const [result] = await connection.execute(

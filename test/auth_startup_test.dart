@@ -53,6 +53,11 @@ void main() {
           builder: (_, _) => const Scaffold(body: Text('主頁')),
         ),
         GoRoute(
+          path: '/join/:code',
+          builder: (_, state) =>
+              Scaffold(body: Text('邀請 ${state.pathParameters['code']}')),
+        ),
+        GoRoute(
           path: '/events/:id',
           builder: (_, _) => const Scaffold(body: Text('目標活動')),
         ),
@@ -184,6 +189,25 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('目標活動'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+  });
+  testWidgets('restored session returns to the original circle invitation', (
+    tester,
+  ) async {
+    final auth = StartupAuth();
+    final profile = StartupProfile();
+    await open(
+      tester,
+      auth,
+      profile,
+      initial: '/login?next=%2Fjoin%2FCC-ABCD1234',
+    );
+    auth.token.complete('valid');
+    profile.profile.complete(
+      const UserProfile(id: '1', nickname: 'user', onboardingCompleted: true),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('邀請 CC-ABCD1234'), findsOneWidget);
     expect(find.byType(TextField), findsNothing);
   });
 }

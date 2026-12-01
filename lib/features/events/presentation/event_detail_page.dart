@@ -285,6 +285,7 @@ class _InfoGrid extends StatelessWidget {
     return CosCard(
       padding: const EdgeInsets.all(14),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           for (final row in rows)
             Padding(
@@ -293,7 +294,7 @@ class _InfoGrid extends StatelessWidget {
                 builder: (context, constraints) {
                   if (constraints.maxWidth < 340) {
                     return Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         _InfoLabel(label: row.label),
                         const SizedBox(height: 4),

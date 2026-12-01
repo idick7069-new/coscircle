@@ -24,10 +24,14 @@ recover() {
 trap recover EXIT
 
 tar -xzf "$archive" -C "$staging" --no-same-owner
-for file in index.html android-testing.html privacy.html terms.html child-safety.html delete-account.html delete-account.js legal.css official/styles.css official/site.js official/android-testing.json official/assets/pixel-v1/logo.png; do
+for file in index.html android-testing.html privacy.html terms.html child-safety.html delete-account.html delete-account.js legal.css .well-known/assetlinks.json .well-known/apple-app-site-association join.html official/join.js official/styles.css official/site.js official/android-testing.json official/assets/pixel-v1/logo.png; do
   test -f "$staging/$file"
 done
 cp -a "$previous/." "$release/"
+mkdir -p "$release/.well-known"
+cp "$staging/.well-known/assetlinks.json" "$release/.well-known/assetlinks.json"
+cp "$staging/.well-known/apple-app-site-association" "$release/.well-known/apple-app-site-association"
+cp "$staging/join.html" "$release/join.html"
 # Remove the inherited directory before copying so no previous official files survive.
 rm -rf "$release/official"
 cp -a "$staging/official" "$release/official"
