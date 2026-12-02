@@ -2,6 +2,7 @@ import 'dotenv/config';
 import * as cheerio from 'cheerio';
 import { pathToFileURL } from 'url';
 import { createPool } from '../src/db.js';
+import { tryBackfillVenueLocations } from '../src/venue-geocoding.js';
 import { assertSourceFetchHost } from './source-fetch-host.js';
 import { fetchSourceHtml } from './curl-fetch.js';
 import { inTransaction } from '../src/db-transaction.js';
@@ -465,6 +466,7 @@ export async function importEvents(pool = createPool(), sources = {}, onSourceRe
   if (sourceResults.every((source) => source.status === 'failure')) {
     throw Object.assign(new Error('all_event_sources_unavailable'), {sourceResults});
   }
+  await tryBackfillVenueLocations(pool);
   return dedupeEventsByFingerprint(importedEvents);
 }
 
@@ -475,6 +477,7 @@ export async function importEventsFromHtml(html, pool = createPool()) {
     await upsertEvents(db, events);
     await saveDoujinSnapshot(db, events);
   });
+  await tryBackfillVenueLocations(pool);
   return events;
 }
 

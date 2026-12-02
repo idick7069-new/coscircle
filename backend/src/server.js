@@ -1,4 +1,5 @@
 import {circleInviteUrl} from './circle-invite-link.js';
+import { readVenueLocation, tryBackfillVenueLocations } from './venue-geocoding.js';
 import {normalizeWorkName} from './work-catalog.js';
 import {createFeedService,registerFeedRoutes,registerFeedAdminRoutes,feedMediaAccess} from './social-feed.js';
 import {browserSessionBoundary,registerBrowserSessions,setSessionCookie} from './browser-session.js';
@@ -19,6 +20,7 @@ import { createPool } from './db.js';
 import { agePublicUpdate, publicProfileAge } from './profile-age-privacy.js';
 import { sendRecognitionPush, sendMeetupPush, sendRecognitionReplyPush } from './push-service.js';
 import { createEventNotifications } from './event-notifications.js';
+import { validateMeetup } from './meetup-validation.js';
 import { eventListQuery } from './event-queries.js';
 import { sharedLocationsQuery, updateLocationCoordinatesQuery } from './location-queries.js';
 import { createEventSyncService } from './event-sync-service.js';
@@ -2027,6 +2029,15 @@ app.get('/api/blocked-users', async (req, res, next) => {
   }
 });
 
+app.get('/api/events/:eventId/venue-location', async (req, res, next) => {
+  try {
+    const [[event]] = await pool.execute(`SELECT venue, detailed_address FROM events
+      WHERE id = ? AND status = 'approved' AND ${visibleRow('events', 'event')}`, [req.params.eventId]);
+    if (!event) return res.status(404).json({error: 'event_not_found'});
+    res.json(await readVenueLocation(pool, event));
+  } catch (error) { next(error); }
+});
+
 app.get('/api/events/:eventId/locations', async (req, res, next) => {
   try {
     const [rows] = await pool.execute(
@@ -2189,6 +2200,12 @@ app.post('/api/events/:eventId/meetups', async (req, res, next) => {
       return;
     }
 
+    const validation = validateMeetup({latitude, longitude, meetAt}, {now: new Date()});
+    if (validation.error) {
+      res.status(validation.status).json({error: validation.error});
+      return;
+    }
+
     const [result] = await pool.execute(
       `INSERT INTO event_meeting_points (
          event_id, circle_id, creator_user_id, latitude, longitude, description, meet_at
@@ -2201,7 +2218,7 @@ app.post('/api/events/:eventId/meetups', async (req, res, next) => {
         latitude,
         longitude,
         description ?? null,
-        normalizeDateTimeForSql(meetAt),
+        validation.meetAtSql,
       ],
     );
     res.status(201).json({ id: result.insertId, push: {queued: true} });
@@ -2217,7 +2234,8 @@ app.put('/api/events/:eventId/meetups/:meetupId', async (req, res, next) => {
   try {
     const { circleId, latitude, longitude, description, meetAt } = req.body;
     const [meetups] = await pool.execute(
-      `SELECT creator_user_id AS creatorUserId
+      `SELECT creator_user_id AS creatorUserId,
+              DATE_FORMAT(meet_at, '%Y-%m-%dT%H:%i:%sZ') AS meetAt
          FROM event_meeting_points
         WHERE id = ?
           AND event_id = ?
@@ -2243,6 +2261,14 @@ app.put('/api/events/:eventId/meetups/:meetupId', async (req, res, next) => {
       return;
     }
 
+    const validation = validateMeetup({latitude, longitude, meetAt}, {
+      now: new Date(), existingMeetAt: meetup.meetAt,
+    });
+    if (validation.error) {
+      res.status(validation.status).json({error: validation.error});
+      return;
+    }
+
     await pool.execute(
       `UPDATE event_meeting_points
           SET circle_id = ?,
@@ -2258,7 +2284,7 @@ app.put('/api/events/:eventId/meetups/:meetupId', async (req, res, next) => {
         latitude,
         longitude,
         description ?? null,
-        normalizeDateTimeForSql(meetAt),
+        validation.meetAtSql,
         req.params.meetupId,
         req.params.eventId,
         req.userId,
@@ -2469,6 +2495,9 @@ setInterval(async () => {
   catch { console.warn('[account-safety] cleanup needs retry'); }
   finally { maintainingAccountSafety = false; }
 }, 10 * 60 * 1000).unref();
+// Separate hourly retries refresh stale coordinates without touching scraper sources.
+void tryBackfillVenueLocations(pool);
+setInterval(() => void tryBackfillVenueLocations(pool), 60 * 60 * 1000).unref();
 await eventSyncService.initialize();
 if (eventScraperEnabled) scheduleDailyEventImport();
 }

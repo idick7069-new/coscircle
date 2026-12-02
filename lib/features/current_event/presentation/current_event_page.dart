@@ -16,6 +16,10 @@ import '../../../core/models/circle.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/api/api_client.dart';
 import '../../../core/models/event.dart';
+import '../../../core/models/venue_location.dart';
+import '../../../core/repositories/venue_location_repository.dart';
+import 'widgets/location_distance_confirmation.dart';
+import 'meetup_form_values.dart';
 import '../../../core/models/event_day_item.dart';
 import '../../../core/models/meetup_point.dart';
 import '../../../core/models/recognition_request.dart';
@@ -129,6 +133,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
   static const _defaultPosition = LatLng(25.033964, 121.564468);
   LocationFilter _filter = LocationFilter.all;
   bool _isSharing = false;
+  bool _preparingMeetup = false;
   bool _myLocationEnabled = false;
   bool _hasConfirmedLocationSharing = false;
   final LatLng _initialPosition = _defaultPosition;
@@ -870,9 +875,9 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
       ).showSnackBar(const SnackBar(content: Text('已更新集合位置並通知成員')));
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('更新集合位置失敗：$error')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('更新集合位置失敗：${userFacingError(error)}')),
+      );
     }
   }
 
@@ -1023,6 +1028,41 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
     List<CircleGroup> circles, {
     MeetupPoint? meetup,
   }) async {
+    if (_preparingMeetup || circles.isEmpty) return;
+    final scope = _snapshotScope;
+    _preparingMeetup = true;
+    LatLng? position;
+    try {
+      VenueLocation? venue;
+      if (meetup == null && _draftMeetupPosition == null) {
+        venue = await ref.read(venueLocationRepositoryProvider).fetch(eventId);
+      }
+      position = initialMeetupPosition(
+        existing: meetup == null
+            ? null
+            : LatLng(meetup.latitude, meetup.longitude),
+        draft: _draftMeetupPosition,
+        venue: venue,
+      );
+    } catch (_) {
+      // Do not substitute unrelated coordinates when venue lookup fails.
+    } finally {
+      _preparingMeetup = false;
+    }
+    if (!mounted || scope != _snapshotScope) return;
+    if (position == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('無法取得活動地點座標，請先在地圖長按選擇集合位置，或稍後再試')),
+      );
+      return;
+    }
+    final initialTime = meetup?.meetAt ?? initialMeetupTime(DateTime.now());
+    if (initialTime == null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('今天已無可用的集合時間，請明天再建立集合點')));
+      return;
+    }
     final descriptionController = TextEditingController(
       text: meetup?.description ?? '',
     );
@@ -1032,11 +1072,8 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
             circles.any((circle) => circle.id == initialCircleId)
         ? initialCircleId
         : circles.first.id;
-    var selectedPosition = meetup == null
-        ? _draftMeetupPosition ?? _initialPosition
-        : LatLng(meetup.latitude, meetup.longitude);
-    var meetAt =
-        meetup?.meetAt ?? DateTime.now().add(const Duration(minutes: 30));
+    var selectedPosition = position;
+    var meetAt = initialTime;
     var isSaving = false;
     GoogleMapController? pickerMapController;
 
@@ -1051,6 +1088,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
             Future<void> useCurrentLocation() async {
               try {
                 final position = await _currentPosition();
+                if (!context.mounted) return;
                 setSheetState(() {
                   selectedPosition = LatLng(
                     position.latitude,
@@ -1069,6 +1107,18 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
             }
 
             Future<void> saveMeetup() async {
+              if (isSaving) return;
+              final timeError = meetupTimeValidationMessage(
+                meetAt,
+                now: DateTime.now(),
+                original: meetup?.meetAt,
+              );
+              if (timeError != null) {
+                ScaffoldMessenger.of(
+                  context,
+                ).showSnackBar(SnackBar(content: Text(timeError)));
+                return;
+              }
               setSheetState(() => isSaving = true);
               try {
                 if (meetup == null) {
@@ -1106,9 +1156,9 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                 );
               } catch (error) {
                 if (!context.mounted) return;
-                ScaffoldMessenger.of(
-                  context,
-                ).showSnackBar(SnackBar(content: Text('建立集合失敗：$error')));
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('儲存集合失敗：${userFacingError(error)}')),
+                );
               } finally {
                 if (context.mounted) {
                   setSheetState(() => isSaving = false);
@@ -1291,21 +1341,31 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                                     taipeiDateTime(meetAt),
                                   ),
                                 );
-                                if (picked == null) return;
+                                if (picked == null || !context.mounted) return;
                                 final base = taipeiDateTime(meetAt);
-                                setSheetState(() {
-                                  meetAt = DateTime.utc(
-                                    base.year,
-                                    base.month,
-                                    base.day,
-                                    picked.hour - 8,
-                                    picked.minute,
+                                final chosen = DateTime.utc(
+                                  base.year,
+                                  base.month,
+                                  base.day,
+                                  picked.hour - 8,
+                                  picked.minute,
+                                );
+                                final timeError = meetupTimeValidationMessage(
+                                  chosen,
+                                  now: DateTime.now(),
+                                  original: meetup?.meetAt,
+                                );
+                                if (timeError != null) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text(timeError)),
                                   );
-                                });
+                                  return;
+                                }
+                                setSheetState(() => meetAt = chosen);
                               },
                               child: CosInfoTile(
                                 icon: Icons.schedule,
-                                label: '集合時間',
+                                label: '集合時間（今天）',
                                 value: DateFormat(
                                   'MM/dd HH:mm',
                                 ).format(taipeiDateTime(meetAt)),
@@ -1355,14 +1415,17 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
         );
       },
     );
+    descriptionController.dispose();
   }
 
   Future<void> _shareLocation(String eventId, int dayIndex) async {
-    final settings = await _showLocationSharingSheet();
-    if (settings == null || !mounted) return;
+    if (_isSharing) return;
     setState(() => _isSharing = true);
     try {
+      final settings = await _showLocationSharingSheet();
+      if (settings == null || !mounted) return;
       final position = await _currentPosition();
+      if (!await _confirmPositionForEvent(eventId, dayIndex, position)) return;
       if (!mounted) return;
       await ref
           .read(locationRepositoryProvider)
@@ -1418,11 +1481,34 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
     }
   }
 
+  Future<bool> _confirmPositionForEvent(
+    String eventId,
+    int dayIndex,
+    Position position,
+  ) async {
+    final scope = '$eventId:$dayIndex';
+    VenueLocation? venue;
+    try {
+      venue = await ref.read(venueLocationRepositoryProvider).fetch(eventId);
+    } catch (_) {
+      // An unavailable venue lookup still requires explicit consent to share.
+    }
+    if (!mounted || _snapshotScope != scope) return false;
+    final confirmed = await confirmLocationDistance(
+      context,
+      latitude: position.latitude,
+      longitude: position.longitude,
+      venue: venue,
+    );
+    return mounted && _snapshotScope == scope && confirmed;
+  }
+
   Future<void> _updateSharedLocation(String eventId, int dayIndex) async {
     if (_isSharing) return;
     setState(() => _isSharing = true);
     try {
       final position = await _currentPosition();
+      if (!await _confirmPositionForEvent(eventId, dayIndex, position)) return;
       if (!mounted) return;
       await ref
           .read(locationRepositoryProvider)
@@ -1522,109 +1608,110 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
     return showModalBottomSheet<_LocationShareSettings>(
       context: context,
       showDragHandle: true,
+      isScrollControlled: true,
       builder: (context) {
         return StatefulBuilder(
           builder: (context, setSheetState) {
             final scheme = Theme.of(context).colorScheme;
             return SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: CosGradientPanel(
-                  icon: Icons.share_location,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const CosSectionHeader(
-                        title: '分享位置',
-                        subtitle: '選擇看得到你的人，以及多久後自動停止分享',
-                        icon: Icons.share_location,
-                      ),
-                      const SizedBox(height: 14),
-                      Text(
-                        '可見範圍',
-                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w900,
+              child: SingleChildScrollView(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: CosGradientPanel(
+                    icon: Icons.share_location,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const CosSectionHeader(
+                          title: '分享位置',
+                          subtitle: '選擇看得到你的人，以及多久後自動停止分享',
+                          icon: Icons.share_location,
                         ),
-                      ),
-                      const SizedBox(height: 8),
-                      SegmentedButton<String>(
-                        segments: const [
-                          ButtonSegment(
-                            value: 'circle',
-                            label: Text('小圈圈'),
-                            icon: Icon(Icons.groups_2_outlined),
-                          ),
-                          ButtonSegment(
-                            value: 'followed',
-                            label: Text('關注者'),
-                            icon: Icon(Icons.favorite_border),
-                          ),
-                          ButtonSegment(
-                            value: 'public',
-                            label: Text('活動參加者'),
-                            icon: Icon(Icons.event_available_outlined),
-                          ),
-                        ],
-                        selected: {visibility},
-                        onSelectionChanged: (value) =>
-                            setSheetState(() => visibility = value.first),
-                      ),
-                      const SizedBox(height: 14),
-                      Text(
-                        '自動停止',
-                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w900,
+                        const SizedBox(height: 14),
+                        Text(
+                          '可見範圍',
+                          style: Theme.of(context).textTheme.titleSmall
+                              ?.copyWith(fontWeight: FontWeight.w900),
                         ),
-                      ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          for (final minutes in const [15, 30, 60])
-                            ChoiceChip(
-                              label: Text('$minutes 分鐘'),
-                              selected: expiresInMinutes == minutes,
-                              onSelected: (_) => setSheetState(
-                                () => expiresInMinutes = minutes,
-                              ),
+                        const SizedBox(height: 8),
+                        SegmentedButton<String>(
+                          segments: const [
+                            ButtonSegment(
+                              value: 'circle',
+                              label: Text('小圈圈'),
+                              icon: Icon(Icons.groups_2_outlined),
                             ),
-                        ],
-                      ),
-                      const SizedBox(height: 14),
-                      CosInfoTile(
-                        icon: Icons.privacy_tip_outlined,
-                        label: '安全提醒',
-                        value: '你可以隨時停止分享；封鎖的人看不到你的資料、預訂與位置。',
-                        color: scheme.tertiary,
-                      ),
-                      const SizedBox(height: 16),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: OutlinedButton(
-                              onPressed: () => Navigator.pop(context),
-                              child: const Text('取消'),
+                            ButtonSegment(
+                              value: 'followed',
+                              label: Text('關注者'),
+                              icon: Icon(Icons.favorite_border),
                             ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: FilledButton.icon(
-                              onPressed: () => Navigator.pop(
-                                context,
-                                _LocationShareSettings(
-                                  visibility: visibility,
-                                  expiresInMinutes: expiresInMinutes,
+                            ButtonSegment(
+                              value: 'public',
+                              label: Text('活動參加者'),
+                              icon: Icon(Icons.event_available_outlined),
+                            ),
+                          ],
+                          selected: {visibility},
+                          onSelectionChanged: (value) =>
+                              setSheetState(() => visibility = value.first),
+                        ),
+                        const SizedBox(height: 14),
+                        Text(
+                          '自動停止',
+                          style: Theme.of(context).textTheme.titleSmall
+                              ?.copyWith(fontWeight: FontWeight.w900),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final minutes in const [15, 30, 60])
+                              ChoiceChip(
+                                label: Text('$minutes 分鐘'),
+                                selected: expiresInMinutes == minutes,
+                                onSelected: (_) => setSheetState(
+                                  () => expiresInMinutes = minutes,
                                 ),
                               ),
-                              icon: const Icon(Icons.share_location),
-                              label: const Text('分享'),
+                          ],
+                        ),
+                        const SizedBox(height: 14),
+                        CosInfoTile(
+                          icon: Icons.privacy_tip_outlined,
+                          label: '安全提醒',
+                          value: '你可以隨時停止分享；封鎖的人看不到你的資料、預訂與位置。',
+                          color: scheme.tertiary,
+                        ),
+                        const SizedBox(height: 16),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton(
+                                onPressed: () => Navigator.pop(context),
+                                child: const Text('取消'),
+                              ),
                             ),
-                          ),
-                        ],
-                      ),
-                    ],
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: FilledButton.icon(
+                                onPressed: () => Navigator.pop(
+                                  context,
+                                  _LocationShareSettings(
+                                    visibility: visibility,
+                                    expiresInMinutes: expiresInMinutes,
+                                  ),
+                                ),
+                                icon: const Icon(Icons.share_location),
+                                label: const Text('分享'),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),

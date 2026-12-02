@@ -5,6 +5,11 @@ import {visibleRow} from './release-security.js';
 import test from 'node:test';
 import {DatabaseSync} from 'node:sqlite';
 import {createEventNotifications} from './event-notifications.js';
+import {validateMeetup} from './meetup-validation.js';
+
+class RouteDate extends Date {
+  constructor(...args) {super(...(args.length ? args : ['2026-10-27T03:00:00Z']));}
+}
 
 const source = fs.readFileSync(new URL('./server.js', import.meta.url), 'utf8');
 function route(method, path, dependencies) {
@@ -12,7 +17,7 @@ function route(method, path, dependencies) {
   assert.notEqual(start, -1);
   const bodyStart = source.indexOf('async (req, res, next) => {', start);
   const end = source.indexOf('\n});', bodyStart);
-  return vm.runInNewContext(`(${source.slice(bodyStart, end + 2)})`, {visibleRow, ...dependencies});
+  return vm.runInNewContext(`(${source.slice(bodyStart, end + 2)})`, {visibleRow, validateMeetup, Date: RouteDate, ...dependencies});
 }
 function response() {
   return {code: 200, body: null, status(code) {this.code = code; return this;},
@@ -107,7 +112,7 @@ test('successful meetup insertion triggers notification only after the insert', 
     pool, eventNotifications, normalizeDateTimeForSql: value => value,
   });
   const res = response();
-  await create({userId: 1, params: {eventId: 10}, body: {circleId: 1}}, res, error => {throw error;});
+  await create({userId: 1, params: {eventId: 10}, body: {circleId: 1, latitude: 25, longitude: 121, meetAt: '2026-10-27T04:00:00Z'}}, res, error => {throw error;});
   assert.deepEqual(calls, ['membership', 'insert', 'notify']);
   assert.equal(res.code, 201);
   assert.equal(res.body.push.queued, true);
@@ -127,7 +132,7 @@ test('slow push transport cannot delay committed meetup or recognition responses
     pool, eventNotifications, normalizeDateTimeForSql: value => value,
   });
   const created = response();
-  await create({userId: 1, params: {eventId: 10}, body: {circleId: 1}}, created, error => {throw error;});
+  await create({userId: 1, params: {eventId: 10}, body: {circleId: 1, latitude: 25, longitude: 121, meetAt: '2026-10-27T04:00:00Z'}}, created, error => {throw error;});
   assert.equal(created.code, 201);
   assert.equal(created.body.id, 42);
   assert.equal(inserts, 1);
@@ -237,3 +242,26 @@ test('recognition reply only reaches the active requester and respects both bloc
     assert.deepEqual(sent.at(-1).tokens, []);
   } finally {db.close();}
 });
+
+for (const [body, code] of [
+  [{latitude: 999, longitude: 121, meetAt: '2026-10-27T04:00:00Z'}, 'invalid_latitude'],
+  [{latitude: 25, longitude: 121, meetAt: 'not-a-date'}, 'invalid_meetup_time'],
+]) {
+  test(`invalid meetup is rejected before database insertion or notifications: ${code}`, async () => {
+    let writes = 0;
+    let notifications = 0;
+    const create = route('post', '/api/events/:eventId/meetups', {
+      pool: {execute: async sql => {
+        if (sql.startsWith('INSERT')) writes++;
+        return [[{circleId: 1}]];
+      }},
+      eventNotifications: {meetupCreated: () => notifications++},
+    });
+    const res = response();
+    await create({userId: 1, params: {eventId: 10}, body: {circleId: 1, ...body}}, res, error => {throw error;});
+    assert.equal(res.code, 400);
+    assert.equal(res.body.error, code);
+    assert.equal(writes, 0);
+    assert.equal(notifications, 0);
+  });
+}
