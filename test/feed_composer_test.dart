@@ -1,5 +1,7 @@
 import 'package:coscircle/core/api/api_client.dart';
 import 'package:coscircle/core/models/circle.dart';
+import 'package:coscircle/core/models/event.dart';
+import 'package:coscircle/core/models/participant.dart';
 import 'package:coscircle/core/models/profile.dart';
 import 'package:coscircle/core/repositories/feed_repository.dart';
 import 'package:coscircle/core/repositories/profile_repository.dart';
@@ -42,7 +44,96 @@ class _Profile extends InMemoryProfileRepository {
       const UserProfile(id: '1', nickname: 'QA');
 }
 
+class _BookingFeed extends _Feed {
+  final lookups = <String>[];
+  @override
+  Future<Map<String, dynamic>?> bookingShare(
+    String eventId,
+    int dayIndex,
+  ) async {
+    lookups.add(eventId);
+    return null;
+  }
+}
+
+class _BookingEvents extends InMemoryEventRepository {
+  _BookingEvents({this.onlyEnded = false});
+  final bool onlyEnded;
+
+  @override
+  Future<List<CosEvent>> fetchEvents() async {
+    final now = DateTime.now().toUtc().add(const Duration(hours: 8));
+    final today = DateTime(now.year, now.month, now.day);
+    return [
+      for (final offset in onlyEnded ? [-1] : [-1, 0, 1])
+        CosEvent(
+          id: '$offset',
+          name: '場次$offset',
+          category: 'QA',
+          startDate: today.add(Duration(days: offset - 1)),
+          endDate: today.add(Duration(days: offset)),
+          venue: '',
+          detailedAddress: '',
+          fee: '',
+          organizer: '',
+          description: '',
+        ),
+    ];
+  }
+
+  @override
+  Future<Map<String, List<EventParticipant>>> fetchMyBookings() async => {
+    for (final id in ['-1', '0', '1'])
+      id: [
+        const EventParticipant(
+          userId: '1',
+          nickname: 'QA',
+          role: 'coser',
+          isMe: true,
+        ),
+      ],
+  };
+}
+
 void main() {
+  for (final onlyEnded in [false, true]) {
+    testWidgets('booking picker hides ended events (onlyEnded=$onlyEnded)', (
+      tester,
+    ) async {
+      final feed = _BookingFeed();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            feedRepositoryProvider.overrideWithValue(feed),
+            socialRepositoryProvider.overrideWithValue(_Social()),
+            profileRepositoryProvider.overrideWithValue(_Profile()),
+            eventRepositoryProvider.overrideWithValue(
+              _BookingEvents(onlyEnded: onlyEnded),
+            ),
+          ],
+          child: const MaterialApp(home: FeedComposerPage(booking: true)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final picker = find.byWidgetPredicate(
+        (w) =>
+            w is DropdownButtonFormField<String> &&
+            w.decoration.labelText == '選擇要分享的預定',
+      );
+      expect(feed.lookups, onlyEnded ? isEmpty : ['0']);
+      if (onlyEnded) {
+        expect(picker, findsNothing);
+        expect(find.text('目前還沒有可分享的預定，先到行事曆選擇活動並發布預定。'), findsOneWidget);
+      } else {
+        await tester.tap(picker);
+        await tester.pumpAndSettle();
+        expect(find.text('場次-1 · D1'), findsNothing);
+        expect(find.text('場次0 · D1'), findsWidgets);
+        expect(find.text('場次1 · D1'), findsOneWidget);
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
   for (final scale in [1.0, 2.0]) {
     testWidgets(
       'composer requires content and offers circle scope, keeps publish button reachable at text scale $scale',

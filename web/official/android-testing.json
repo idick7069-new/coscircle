@@ -1,5 +1,6 @@
 {
-  "enroll": null,
+  "enroll": "https://groups.google.com/g/coscircle-tester",
   "optIn": "https://play.google.com/apps/testing/com.hikakineame.coscircle",
-  "store": "https://play.google.com/store/apps/details?id=com.hikakineame.coscircle"
+  "store": "https://play.google.com/store/apps/details?id=com.hikakineame.coscircle",
+  "statusMessage": "測試群組設定審查中（2026/11/27 確認）。你可以先加入群組；待 Google 核准並生效後，再加入 Play 測試與安裝。已是群組成員但看到「App not available」，可能是群組設定尚未開放，並非加入失敗。"
 }

@@ -1,3 +1,4 @@
+import '../../../shared/widgets/photo_preview.dart';
 import 'dart:convert';
 import '../../../core/utils/picked_image_provider.dart';
 import 'package:flutter/material.dart';
@@ -125,7 +126,7 @@ class _ReportEvidence extends StatelessWidget {
         for (final url in images)
           Padding(
             padding: const EdgeInsets.only(top: 8),
-            child: Image(
+            child: PhotoPreview(
               image: pickedImageProvider(url)!,
               height: 200,
               fit: BoxFit.contain,

@@ -160,3 +160,20 @@ test('event friend days are accepted-only, D2-specific and respect blocks and ci
     assert.equal(read().hasFriends, 0);
   } finally {db.close();}
 });
+
+
+test('only new invites and accepted invites notify after commit; ignored and repeated invites stay silent',async()=>{
+ const f=fixture();const deliveries=[];const options={notify:async p=>{assert.equal(f.db.isTransaction,false);deliveries.push(p);}};
+ try{
+  await requestFriend(f.pool,1,2,{introduction:'hello'},options);
+  await requestFriend(f.pool,1,2,{introduction:'again'},options);
+  assert.equal(deliveries.length,1);assert.equal(deliveries[0].type,'friend_invite');
+  await respondFriend(f.pool,2,1,'ignore',options);assert.equal(deliveries.length,1);
+  await requestFriend(f.pool,1,2,{introduction:'again'},options);assert.equal(deliveries.length,1);
+  await requestFriend(f.pool,2,1,{introduction:'reverse'},options);assert.equal(deliveries.length,2);
+  const row=f.db.prepare('SELECT id FROM friendships').get();
+  await respondFriend(f.pool,1,row.id,'accept',options);
+  assert.equal(deliveries[2].type,'friend_accepted');assert.equal(deliveries[2].recipientId,2);
+  await assert.rejects(respondFriend(f.pool,1,row.id,'accept',options));assert.equal(deliveries.length,3);
+ }finally{f.db.close();}
+});

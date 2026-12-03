@@ -1,3 +1,4 @@
+import 'photo_preview.dart';
 import 'package:flutter/material.dart';
 
 enum MimiScene { reading, map, hello }
@@ -55,7 +56,9 @@ class _MimiMascotState extends State<MimiMascot> with WidgetsBindingObserver {
     final still = hello
         ? 'assets/mimi/cute-v1/$greeting.png'
         : 'assets/mimi/cute-v1/${widget.scene.name}-still.png';
-    final asset = playing ? 'assets/mimi/cute-v1/${widget.scene.name}.gif' : still;
+    final asset = playing
+        ? 'assets/mimi/cute-v1/${widget.scene.name}.gif'
+        : still;
     final visual = SizedBox.square(
       dimension: widget.size,
       child: Image.asset(
@@ -159,12 +162,14 @@ class MimiAvatar extends StatelessWidget {
     this.radius = 20,
     this.label,
     this.backgroundColor,
+    this.preview = true,
   });
 
   final ImageProvider<Object>? image;
   final double radius;
   final String? label;
   final Color? backgroundColor;
+  final bool preview;
 
   Widget _placeholder() => Image.asset(
     'assets/mimi/cute-v1/avatar-placeholder.png',
@@ -177,25 +182,30 @@ class MimiAvatar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Semantics(
-      image: true,
-      label: label ?? (image == null ? '希希剪影預設頭像' : '個人頭像'),
-      child: Container(
-        width: radius * 2,
-        height: radius * 2,
-        clipBehavior: Clip.hardEdge,
-        decoration: BoxDecoration(
-          color: backgroundColor ?? scheme.surfaceContainerHigh,
-          border: Border.all(color: scheme.outlineVariant, width: 2),
+    return GestureDetector(
+      onTap: preview && image != null
+          ? () => showPhotoPreview(context, [image!])
+          : null,
+      child: Semantics(
+        image: true,
+        label: label ?? (image == null ? '希希剪影預設頭像' : '個人頭像'),
+        child: Container(
+          width: radius * 2,
+          height: radius * 2,
+          clipBehavior: Clip.hardEdge,
+          decoration: BoxDecoration(
+            color: backgroundColor ?? scheme.surfaceContainerHigh,
+            border: Border.all(color: scheme.outlineVariant, width: 2),
+          ),
+          child: image == null
+              ? _placeholder()
+              : Image(
+                  image: image!,
+                  fit: BoxFit.cover,
+                  excludeFromSemantics: true,
+                  errorBuilder: (context, error, stack) => _placeholder(),
+                ),
         ),
-        child: image == null
-            ? _placeholder()
-            : Image(
-                image: image!,
-                fit: BoxFit.cover,
-                excludeFromSemantics: true,
-                errorBuilder: (context, error, stack) => _placeholder(),
-              ),
       ),
     );
   }

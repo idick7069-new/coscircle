@@ -51,10 +51,11 @@ export function publicFriendStatus(row, viewerId) {
   return row.status === 'pending' ? 'incoming' : 'none';
 }
 
-export async function requestFriend(pool, viewerId, targetId, body) {
+export async function requestFriend(pool, viewerId, targetId, body, {notify = async () => {}} = {}) {
+  let created = false;
   const pair = userPair(viewerId, targetId);
   const invite = validateFriendInvite(body);
-  return inTransaction(pool, async (db) => {
+  const result = await inTransaction(pool, async (db) => {
     await lockPair(db, pair);
     const [[existing]] = await db.execute('SELECT * FROM friendships WHERE user_low_id=? AND user_high_id=? FOR UPDATE', pair);
     if (existing && (existing.status !== 'ignored' || String(existing.requester_id) === String(viewerId))) {
@@ -74,22 +75,28 @@ export async function requestFriend(pool, viewerId, targetId, body) {
       (user_low_id,user_high_id,requester_id,recipient_id,introduction,event_id,day_index,event_name,event_date)
       VALUES (?,?,?,?,?,?,?,?,?)`,
     [...pair, viewerId, targetId, invite.introduction, invite.eventId, invite.dayIndex, event?.name ?? null, event?.eventDate ?? null]);
+    created = true;
     return { status: 'pending' };
   });
+  if (created) await notify({recipientId:targetId, actorId:viewerId, type:'friend_invite'}).catch(() => {});
+  return result;
 }
 
-export async function respondFriend(pool, viewerId, requestId, action) {
+export async function respondFriend(pool, viewerId, requestId, action, {notify = async () => {}} = {}) {
+  let requesterId;
   if (!['accept', 'ignore'].includes(action)) fail('invalid_friend_action');
   if (!validId(requestId)) fail('friend_request_not_found', 404);
-  return inTransaction(pool, async (db) => {
+  await inTransaction(pool, async (db) => {
     const [[row]] = await db.execute('SELECT * FROM friendships WHERE id=? AND recipient_id=?', [requestId, viewerId]);
     if (!row) fail('friend_request_not_found', 404);
     await lockPair(db, userPair(row.requester_id, row.recipient_id));
     const [[current]] = await db.execute('SELECT * FROM friendships WHERE id=? AND recipient_id=? FOR UPDATE', [requestId, viewerId]);
     if (!current || current.status !== 'pending') fail('friend_request_not_found', 404);
+    requesterId = current.requester_id;
     await db.execute(`UPDATE friendships SET status=?, accepted_at=${action === 'accept' ? 'CURRENT_TIMESTAMP' : 'NULL'} WHERE id=?`,
       [action === 'accept' ? 'accepted' : 'ignored', requestId]);
   });
+  if (action === 'accept') await notify({recipientId:requesterId, actorId:viewerId, type:'friend_accepted', requestId}).catch(() => {});
 }
 
 export async function removeFriend(pool, viewerId, targetId) {
@@ -118,7 +125,7 @@ export async function listFriends(pool, viewerId) {
   return rows;
 }
 
-export function registerFriendRoutes(app, pool) {
+export function registerFriendRoutes(app, pool, options = {}) {
   const route = (handler) => async (req, res, next) => {
     try { await handler(req, res); } catch (error) {
       if (error.status) res.status(error.status).json({ error: error.code });
@@ -127,10 +134,10 @@ export function registerFriendRoutes(app, pool) {
   };
   app.get('/api/friends', route(async (req, res) => res.json(await listFriends(pool, req.userId))));
   app.post('/api/friend-invites/:userId', route(async (req, res) => {
-    res.json(await requestFriend(pool, req.userId, req.params.userId, req.body));
+    res.json(await requestFriend(pool, req.userId, req.params.userId, req.body, options));
   }));
   app.post('/api/friend-requests/:requestId/respond', route(async (req, res) => {
-    await respondFriend(pool, req.userId, req.params.requestId, req.body.action);
+    await respondFriend(pool, req.userId, req.params.requestId, req.body.action, options);
     res.status(204).end();
   }));
   app.delete('/api/friends/:userId', route(async (req, res) => {

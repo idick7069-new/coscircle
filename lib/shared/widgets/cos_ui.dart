@@ -322,24 +322,29 @@ class _CosScannerOverlayState extends State<CosScannerOverlay>
         builder: (context, constraints) {
           final width = constraints.maxWidth;
           final height = constraints.maxHeight;
-          final scanSize = (width - 72).clamp(220.0, 340.0);
-          final top = (height * 0.18).clamp(84.0, 154.0);
+          final compact =
+              height < 560 || MediaQuery.textScalerOf(context).scale(1) > 1.4;
+          final footerHeight = compact ? 104.0 : 184.0;
+          final scanSize = math
+              .min(
+                (width - 48).clamp(0.0, 340.0),
+                (height - 72 - footerHeight - 24).clamp(0.0, 340.0),
+              )
+              .toDouble();
+          final top =
+              72.0 + math.max(0.0, (height - 72 - footerHeight - scanSize) / 2);
           final bottomCardWidth = (width - 48).clamp(0.0, 440.0);
           final statusLabel = widget.statusLabel;
           return Stack(
             children: [
               Positioned.fill(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: RadialGradient(
-                      center: Alignment.center,
-                      radius: 0.86,
-                      colors: [
-                        Colors.transparent,
-                        Colors.black.withValues(alpha: 0.22),
-                        Colors.black.withValues(alpha: 0.56),
-                      ],
-                      stops: const [0, 0.56, 1],
+                child: CustomPaint(
+                  painter: _ScannerMaskPainter(
+                    Rect.fromLTWH(
+                      (width - scanSize) / 2,
+                      top,
+                      scanSize,
+                      scanSize,
                     ),
                   ),
                 ),
@@ -394,6 +399,7 @@ class _CosScannerOverlayState extends State<CosScannerOverlay>
                 width: scanSize,
                 height: scanSize,
                 child: AnimatedBuilder(
+                  key: const ValueKey('qr-scan-window'),
                   animation: _pulse,
                   builder: (context, child) {
                     final glow = reduceMotion
@@ -406,13 +412,6 @@ class _CosScannerOverlayState extends State<CosScannerOverlay>
                           color: accent.withValues(alpha: glow),
                           width: 2,
                         ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: scheme.shadow,
-                            blurRadius: 0,
-                            offset: const Offset(4, 4),
-                          ),
-                        ],
                       ),
                       child: child,
                     );
@@ -441,13 +440,14 @@ class _CosScannerOverlayState extends State<CosScannerOverlay>
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            CosBadge(
-                              label: 'CosCircle 掃描',
-                              icon: Icons.center_focus_strong_outlined,
-                              color: accent,
-                              highlighted: true,
-                            ),
-                            const SizedBox(height: 8),
+                            if (!compact)
+                              CosBadge(
+                                label: 'CosCircle 掃描',
+                                icon: Icons.center_focus_strong_outlined,
+                                color: accent,
+                                highlighted: true,
+                              ),
+                            if (!compact) const SizedBox(height: 8),
                             Text(
                               widget.title,
                               maxLines: 1,
@@ -455,13 +455,14 @@ class _CosScannerOverlayState extends State<CosScannerOverlay>
                               style: Theme.of(context).textTheme.titleSmall
                                   ?.copyWith(fontWeight: FontWeight.w900),
                             ),
-                            const SizedBox(height: 3),
-                            Text(
-                              widget.message,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
+                            if (!compact) const SizedBox(height: 3),
+                            if (!compact)
+                              Text(
+                                widget.message,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
                           ],
                         ),
                       ),
@@ -475,6 +476,28 @@ class _CosScannerOverlayState extends State<CosScannerOverlay>
       ),
     );
   }
+}
+
+class _ScannerMaskPainter extends CustomPainter {
+  const _ScannerMaskPainter(this.window);
+  final Rect window;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final mask = Path()
+      ..fillType = PathFillType.evenOdd
+      ..addRect(Offset.zero & size)
+      ..addRRect(
+        RRect.fromRectAndRadius(window, const Radius.circular(CosUi.radiusXl)),
+      );
+    canvas.drawPath(
+      mask,
+      Paint()..color = Colors.black.withValues(alpha: 0.56),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_ScannerMaskPainter oldDelegate) =>
+      oldDelegate.window != window;
 }
 
 enum _ScannerCornerAlignment {
@@ -622,51 +645,57 @@ class CosInfoTile extends StatelessWidget {
     required this.label,
     required this.value,
     this.color,
+    this.onTap,
   });
 
   final IconData icon;
   final String label;
   final String value;
   final Color? color;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final accent = color ?? scheme.primary;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerHighest.withValues(alpha: 0.34),
-        borderRadius: BorderRadius.circular(CosUi.radiusMd),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            CosIconBubble(icon: icon, color: accent, size: 34),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    label,
-                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w800,
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(CosUi.radiusMd),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerHighest.withValues(alpha: 0.34),
+          borderRadius: BorderRadius.circular(CosUi.radiusMd),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              CosIconBubble(icon: icon, color: accent, size: 34),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      label,
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    value,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
+                    const SizedBox(height: 2),
+                    Text(
+                      value,
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

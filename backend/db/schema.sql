@@ -256,6 +256,8 @@ CREATE TABLE device_push_tokens (
   user_id BIGINT UNSIGNED NOT NULL,
   platform ENUM('android','ios','web') NOT NULL,
   token VARCHAR(512) NOT NULL,
+  social_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  event_enabled BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY uniq_device_push_token (token),

@@ -2,7 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import {Dat
 import {createFeedService,validatePost,feedId,feedMediaAccess} from './social-feed.js';
 import {securityBoundary,setAudience} from './release-security.js';
 import {requiresCommunityConsent} from './community-consent.js';
-function fixture(){
+function fixture(options){
  const db=new DatabaseSync(':memory:');db.function('IF',(c,a,b)=>c?a:b);db.function('UTC_TIMESTAMP',()=>new Date().toISOString());
  db.exec(`CREATE TABLE users(id INTEGER PRIMARY KEY,public_code TEXT,nickname TEXT,avatar_url TEXT,account_status TEXT DEFAULT 'active',is_test_account INTEGER DEFAULT 0,is_admin INTEGER DEFAULT 0,can_view_test_data INTEGER DEFAULT 0,booking_visibility TEXT DEFAULT 'public');
  CREATE TABLE works(id INTEGER PRIMARY KEY,name TEXT,is_test_work INTEGER DEFAULT 0);
@@ -34,7 +34,7 @@ function fixture(){
   .replace("DATE_ADD(UTC_TIMESTAMP(),INTERVAL 90 DAY)","datetime('now','+90 days')")
   .replace('comment_id<=>?','comment_id IS ?');
  const connection={execute:async(sql,params=[])=>{const stmt=db.prepare(translate(sql));return stmt.columns().length?[stmt.all(...params.map(x=>typeof x==='boolean'?Number(x):x))]:[{insertId:Number(stmt.run(...params.map(x=>typeof x==='boolean'?Number(x):x)).lastInsertRowid),affectedRows:db.prepare('SELECT changes() n').get().n}];},beginTransaction:async()=>db.exec('BEGIN'),commit:async()=>db.exec('COMMIT'),rollback:async()=>db.exec('ROLLBACK'),release:()=>{}};
- const pool={...connection,getConnection:async()=>connection};return {db,pool,service:createFeedService(pool)};
+ const pool={...connection,getConnection:async()=>connection};return {db,pool,service:createFeedService(pool,options)};
 }
 function asUser(db,id,work){return new Promise((resolve,reject)=>securityBoundary({get:()=>null},{set:()=>{}},()=>{setAudience(db.prepare('SELECT * FROM users WHERE id=?').get(Number(id)));Promise.resolve().then(work).then(resolve,reject);}));}
 const post=(extra={})=>({kind:'general',body:'同坑一起聊',visibility:'public',...extra});
@@ -124,5 +124,35 @@ test('ownership is supplied per viewer, cannot be spoofed, and booking editor pr
  await f.service.comment('2',p.id,{body:'peer comment',isMe:true});
  assert.equal((await f.service.comments('1',p.id)).items[0].isMe,0);
  assert.equal((await f.service.comments('2',p.id)).items[0].isMe,1);
+ }finally{f.db.close();}
+});
+
+
+test('social pushes follow successful commits; self actions, repeated likes and private replies do not leak',async()=>{
+ const deliveries=[];const f=fixture({notify:async payload=>{assert.equal(f.db.isTransaction,false);deliveries.push(payload);}});
+ try {
+  const p=await f.service.create('1',post());
+  await f.service.like('1',p.id,true);assert.equal(deliveries.length,0);
+  await f.service.like('2',p.id,true);await f.service.like('2',p.id,true);
+  assert.deepEqual(deliveries.map(x=>x.type),['like']);
+  await f.service.like('2',p.id,false);assert.equal(deliveries.length,1);
+  const c=await f.service.comment('2',p.id,{body:'hello'});
+  await f.service.comment('3',p.id,{body:'reply',parentId:c.id});
+  assert.deepEqual(deliveries.map(x=>[String(x.recipientId),x.type]),[['1','like'],['1','comment'],['1','comment'],['2','reply']]);
+  await f.service.comment('1',p.id,{body:'self'});assert.equal(deliveries.length,4);
+  f.db.exec('INSERT INTO user_blocks VALUES(1,4)');
+  await assert.rejects(f.service.like('4',p.id,true));assert.equal(deliveries.length,4);
+  const privatePost=await f.service.create('1',post({visibility:'circle',circleId:'1'}));
+  const reply=await f.service.comment('2',privatePost.id,{body:'circle'});
+  f.db.exec('DELETE FROM circle_members WHERE user_id=2');
+  await f.service.comment('1',privatePost.id,{body:'hidden reply',parentId:reply.id});
+  assert.equal(deliveries.length,5);
+ }finally{f.db.close();}
+});
+
+test('push transport failure does not roll back a saved like',async()=>{
+ const f=fixture({notify:async()=>{throw Error('offline');}});try{
+ const p=await f.service.create('1',post());await f.service.like('2',p.id,true);
+ assert.equal(f.db.prepare('SELECT COUNT(*) n FROM social_likes').get().n,1);
  }finally{f.db.close();}
 });

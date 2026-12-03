@@ -1,3 +1,4 @@
+import {createSocialPush, pushPreferences} from './social-push.js';
 import {circleInviteUrl} from './circle-invite-link.js';
 import { readVenueLocation, tryBackfillVenueLocations } from './venue-geocoding.js';
 import {normalizeWorkName} from './work-catalog.js';
@@ -18,7 +19,7 @@ import {
 } from '../scripts/scrape-events.js';
 import { createPool } from './db.js';
 import { agePublicUpdate, publicProfileAge } from './profile-age-privacy.js';
-import { sendRecognitionPush, sendMeetupPush, sendRecognitionReplyPush } from './push-service.js';
+import { sendRecognitionPush, sendMeetupPush, sendRecognitionReplyPush, sendSocialPush } from './push-service.js';
 import { createEventNotifications } from './event-notifications.js';
 import { validateMeetup } from './meetup-validation.js';
 import { eventListQuery } from './event-queries.js';
@@ -43,7 +44,9 @@ const app = express();
 app.set('trust proxy', 'loopback');
 const pool = createPool();
 const legalService = createLegalService(pool);
-const feedService = createFeedService(pool);
+const socialPush = createSocialPush(pool, sendSocialPush);
+const enqueueSocialPush = async payload => { void socialPush(payload); };
+const feedService = createFeedService(pool, {notify:enqueueSocialPush});
 const appleAuth = createAppleAuth(pool, {verifyPassword,
   authenticateApple: (profile, saveIdentity) => authenticateSocialProfile('apple', profile, {saveIdentity}),
 });
@@ -462,7 +465,7 @@ registerEmailAccountRoutes(app, emailAccountService, {privateRoutes: true, produ
 
 app.use('/api/friend-invites', createRateLimiter({ windowMs: 60 * 60 * 1000, max: 30 }));
 app.use('/api/friend-requests', createRateLimiter({ windowMs: 15 * 60 * 1000, max: 60 }));
-registerFriendRoutes(app, pool);
+registerFriendRoutes(app, pool, {notify:enqueueSocialPush});
 registerSameWorkRoutes(app, pool);
 app.use('/api/feed',createRateLimiter({windowMs:15*60*1000,max:240}));
 const feedReportLimiter=createRateLimiter({windowMs:60*60*1000,max:20});
@@ -516,16 +519,20 @@ app.post('/api/me/push-tokens', async (req, res, next) => {
       res.status(400).json({ error: 'invalid_push_token' });
       return;
     }
+    const preferences = pushPreferences(req.body);
     await pool.execute(
-      `INSERT INTO device_push_tokens (user_id, platform, token)
-       VALUES (?, ?, ?)
-       ON DUPLICATE KEY UPDATE user_id = VALUES(user_id),
-         platform = VALUES(platform),
-         updated_at = CURRENT_TIMESTAMP`,
-      [req.userId, platform, token],
+      `INSERT INTO device_push_tokens (user_id, platform, token, social_enabled, event_enabled)
+       VALUES (?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         social_enabled=IF(user_id<>VALUES(user_id), VALUES(social_enabled), COALESCE(?,social_enabled)),
+         event_enabled=IF(user_id<>VALUES(user_id), VALUES(event_enabled), COALESCE(?,event_enabled)),
+         user_id=VALUES(user_id), platform=VALUES(platform), updated_at=CURRENT_TIMESTAMP`,
+      [req.userId, platform, token, preferences?.[0] ?? false, preferences?.[1] ?? true,
+       preferences?.[0] ?? null, preferences?.[1] ?? null],
     );
     res.status(204).end();
   } catch (error) {
+    if (error.code === 'invalid_push_preferences') return res.status(400).json({error:error.code});
     next(error);
   }
 });
@@ -2613,6 +2620,8 @@ async function ensureCollaborationTables() {
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     )`,
   );
+  await ensureColumn({tableName:'device_push_tokens', columnName:'social_enabled', definition:'BOOLEAN NOT NULL DEFAULT FALSE'});
+  await ensureColumn({tableName:'device_push_tokens', columnName:'event_enabled', definition:'BOOLEAN NOT NULL DEFAULT TRUE'});
   await pool.execute(
     `CREATE TABLE IF NOT EXISTS event_meeting_points (
       id BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
@@ -2969,7 +2978,7 @@ async function notifyRecognitionRequest({
     const [tokenRows] = await pool.execute(
       `SELECT t.token
          FROM device_push_tokens t INNER JOIN users u ON u.id = t.user_id
-        WHERE t.user_id = ? AND u.session_token IS NOT NULL AND u.session_expires_at>UTC_TIMESTAMP() AND u.account_status = 'active'`,
+        WHERE t.user_id = ? AND t.event_enabled=TRUE AND u.session_token IS NOT NULL AND u.session_expires_at>UTC_TIMESTAMP() AND u.account_status = 'active'`,
       [targetUserId],
     );
     const tokens = tokenRows.map((row) => row.token);

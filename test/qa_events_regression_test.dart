@@ -26,6 +26,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:intl/intl.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:table_calendar/table_calendar.dart';
 
@@ -51,15 +52,38 @@ CosEvent _event({bool followed = false}) {
   );
 }
 
-EventParticipant _participant(int day) => EventParticipant(
-  userId: 'me',
-  nickname: 'QA',
-  role: 'coser',
-  dayIndex: day,
-  characterName: _character,
-  isMe: true,
-  isFollowed: true,
-);
+EventParticipant _participant(int day, {String message = ''}) =>
+    EventParticipant(
+      userId: 'me',
+      nickname: 'QA',
+      role: 'coser',
+      dayIndex: day,
+      characterName: _character,
+      isMe: true,
+      isFollowed: true,
+      message: message,
+    );
+
+class _ShareImagePicker extends ImagePicker {
+  bool cancelled = false;
+  bool invalid = false;
+  @override
+  Future<XFile?> pickImage({
+    required ImageSource source,
+    double? maxWidth,
+    double? maxHeight,
+    int? imageQuality,
+    CameraDevice preferredCameraDevice = CameraDevice.rear,
+    bool requestFullMetadata = true,
+  }) async => cancelled
+      ? null
+      : invalid
+      ? XFile.fromData(Uint8List.fromList([1, 2, 3]), name: 'invalid.png')
+      : XFile.fromData(
+          File('assets/mimi/cute-v1/portrait.png').readAsBytesSync(),
+          name: 'portrait.png',
+        );
+}
 
 class _Events extends InMemoryEventRepository {
   _Events(this.event);
@@ -125,15 +149,17 @@ class _RelationshipEvents extends _Events {
   }
 }
 
-Widget _host(Widget page, _Events repository) => ProviderScope(
-  overrides: [eventRepositoryProvider.overrideWithValue(repository)],
-  child: MaterialApp(
-    locale: const Locale('zh', 'TW'),
-    supportedLocales: const [Locale('zh', 'TW')],
-    localizationsDelegates: GlobalMaterialLocalizations.delegates,
-    home: Scaffold(body: page),
-  ),
-);
+Widget _host(Widget page, _Events repository, {ThemeData? theme}) =>
+    ProviderScope(
+      overrides: [eventRepositoryProvider.overrideWithValue(repository)],
+      child: MaterialApp(
+        theme: theme,
+        locale: const Locale('zh', 'TW'),
+        supportedLocales: const [Locale('zh', 'TW')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        home: Scaffold(body: page),
+      ),
+    );
 
 Finder _canvas() => find.byWidgetPredicate(
   (widget) =>
@@ -551,6 +577,110 @@ void main() {
     },
   );
 
+  testWidgets(
+    'share editor supports transparent text, movable notes and local photos',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 2400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final event = _event();
+      final picker = _ShareImagePicker()..cancelled = true;
+      final booking = _participant(1, message: '測試備註');
+      await tester.pumpWidget(
+        _host(
+          EventBookingSharePage(
+            event: event,
+            bookings: [booking],
+            imagePicker: picker,
+          ),
+          _Events(event),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final noteNone = find.text('無').first;
+      await tester.ensureVisible(noteNone);
+      await tester.tap(noteNone);
+      await tester.pumpAndSettle();
+      final noteBox = tester.widget<Container>(
+        find.byKey(const ValueKey('share-message-background')),
+      );
+      expect((noteBox.decoration as BoxDecoration).color, Colors.transparent);
+      final labelNone = find.text('無').at(1);
+      await tester.ensureVisible(labelNone);
+      await tester.tap(labelNone);
+      await tester.pumpAndSettle();
+      expect(
+        (tester
+                    .widget<DecoratedBox>(
+                      find.byKey(const ValueKey('share-label-background-1')),
+                    )
+                    .decoration
+                as BoxDecoration)
+            .color,
+        Colors.transparent,
+      );
+
+      final add = find.text('新增 D1 照片');
+      await tester.ensureVisible(add);
+      await tester.tap(add);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('share-photo-1')), findsNothing);
+      picker.cancelled = false;
+      await tester.tap(add);
+      for (
+        var i = 0;
+        i < 30 &&
+            find.byKey(const ValueKey('share-photo-1')).evaluate().isEmpty;
+        i++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+      final photo = find.byKey(const ValueKey('share-photo-1'));
+      expect(tester.widget<Image>(photo).image, isA<MemoryImage>());
+      expect(find.text('新增 D2 照片'), findsNothing);
+      expect(booking.outfitImageUrl, isEmpty);
+      await tester.ensureVisible(_canvas());
+      await tester.pumpAndSettle();
+      final photoBefore = tester.getTopLeft(photo);
+      await tester.drag(photo, const Offset(-40, -40));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(photo), isNot(photoBefore));
+
+      final note = find.descendant(of: _canvas(), matching: find.text('測試備註'));
+      await tester.tap(note);
+      await tester.pumpAndSettle();
+      expect(find.text('正在編輯 備註'), findsOneWidget);
+      final noteBefore = tester.getTopLeft(note);
+      await tester.timedDrag(
+        note,
+        const Offset(100, -60),
+        const Duration(milliseconds: 500),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(note), isNot(noteBefore));
+      final previousImage = tester.widget<Image>(photo).image;
+      picker.invalid = true;
+      final replace = find.text('更換 D1 照片');
+      await tester.ensureVisible(replace);
+      await tester.tap(replace);
+      for (var i = 0; i < 20; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+      expect(tester.widget<Image>(photo).image, previousImage);
+      expect(find.textContaining('讀取照片失敗：'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('Q10 sharing selected layer exports the clean painted PNG', (
     tester,
   ) async {
@@ -580,23 +710,95 @@ void main() {
       messenger.setMockMethodCallHandler(shareChannel, null);
     });
     final event = _event();
+    final picker = _ShareImagePicker();
+    await tester.runAsync(() async {
+      final textFont = FontLoader('FusionPixel')
+        ..addFont(
+          rootBundle.load(
+            'assets/fonts/fusion-pixel-12px-proportional-zh_hant.ttf',
+          ),
+        );
+      final icons = FontLoader('MaterialIcons')
+        ..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
+      await Future.wait([textFont.load(), icons.load()]);
+    });
     await tester.pumpWidget(
       _host(
-        EventBookingSharePage(event: event, bookings: [_participant(1)]),
+        EventBookingSharePage(
+          event: event,
+          bookings: [_participant(1, message: '匯出備註')],
+          imagePicker: picker,
+        ),
         _Events(event),
+        theme: ThemeData(fontFamily: 'FusionPixel'),
       ),
     );
     await tester.pumpAndSettle();
+    final addPhoto = find.text('新增 D1 照片');
+    await tester.ensureVisible(addPhoto);
+    await tester.tap(addPhoto);
+    for (
+      var i = 0;
+      i < 30 && find.byKey(const ValueKey('share-photo-1')).evaluate().isEmpty;
+      i++
+    ) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('share-photo-1')), findsOneWidget);
+    final noteNone = find.text('無').first;
+    await tester.ensureVisible(noteNone);
+    await tester.tap(noteNone);
+    final roleNone = find.text('無').at(1);
+    await tester.ensureVisible(roleNone);
+    await tester.tap(roleNone);
+    await tester.pumpAndSettle();
+    expect(
+      (tester
+                  .widget<DecoratedBox>(
+                    find.byKey(const ValueKey('share-label-background-1')),
+                  )
+                  .decoration
+              as BoxDecoration)
+          .color,
+      Colors.transparent,
+    );
+    await tester.ensureVisible(_canvas());
+    await tester.pumpAndSettle();
+    final note = find.descendant(of: _canvas(), matching: find.text('匯出備註'));
+    await tester.tap(note);
+    await tester.pumpAndSettle();
+    await tester.timedDrag(
+      note,
+      const Offset(100, -60),
+      const Duration(milliseconds: 500),
+    );
+    await tester.pumpAndSettle();
+    await tester.tapAt(tester.getTopLeft(_canvas()) + const Offset(10, 10));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: _canvas(), matching: find.byIcon(Icons.open_with)),
+      findsNothing,
+    );
     final boundary = tester.renderObject<RenderRepaintBoundary>(_canvas());
     final baseline = await tester.runAsync(() async {
       final image = await boundary.toImage(pixelRatio: 2);
-      final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      // Decode both PNGs before comparing alpha-edge pixels.
+      final png = await image.toByteData(format: ui.ImageByteFormat.png);
       image.dispose();
+      final codec = await ui.instantiateImageCodec(png!.buffer.asUint8List());
+      final frame = await codec.getNextFrame();
+      final data = await frame.image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
+      frame.image.dispose();
+      codec.dispose();
       return data!.buffer.asUint8List();
     });
-    await tester.tap(
-      find.descendant(of: _canvas(), matching: find.text(_character)),
-    );
+    await tester.tap(note);
     await tester.pumpAndSettle();
     expect(
       find.descendant(of: _canvas(), matching: find.byIcon(Icons.open_with)),
@@ -619,10 +821,14 @@ void main() {
       final pixels = await frame.image.toByteData(
         format: ui.ImageByteFormat.rawRgba,
       );
-      expect(pixels!.buffer.asUint8List(), orderedEquals(baseline!));
+      final actual = pixels!.buffer.asUint8List();
+      expect(actual, orderedEquals(baseline!));
       frame.image.dispose();
       codec.dispose();
     });
+    final artifact = File('build/qa/share-editor-export.png');
+    artifact.parent.createSync(recursive: true);
+    artifact.writeAsBytesSync(exported!);
     await tester.pumpAndSettle();
     expect(
       find.descendant(of: _canvas(), matching: find.byIcon(Icons.open_with)),

@@ -54,6 +54,7 @@ function fixture() {
     INSERT INTO event_meeting_points VALUES (1,10,1,2,25.1,121.2,'meet','2026-10-27 04:00:00','2026-10-27 03:00:00'),
       (2,10,1,2,25.2,121.3,'old','2026-10-26 04:00:00','2026-10-26 03:00:00');
     INSERT INTO device_push_tokens VALUES (1,'owner-token'),(2,'peer-token'),(3,'outsider-token');`);
+  db.exec('ALTER TABLE device_push_tokens ADD COLUMN event_enabled INTEGER DEFAULT 1');
   db.exec("ALTER TABLE users ADD COLUMN is_test_account INTEGER DEFAULT 0; ALTER TABLE users ADD COLUMN session_expires_at TEXT DEFAULT '2099-01-01';");
   return db;
 }
@@ -178,6 +179,9 @@ test('meetup notification recipients exclude creator, outsiders, and both block 
     const payload = {meetupId: 4, eventId: 10, circleId: 1, creatorUserId: 1};
     assert.equal((await notifications.meetupCreated(payload)).sent, 1);
     assert.deepEqual(sent.at(-1).tokens, ['peer-token']);
+    db.exec('UPDATE device_push_tokens SET event_enabled=0 WHERE user_id=2');
+    assert.equal((await notifications.meetupCreated(payload)).sent, 0);
+    db.exec('UPDATE device_push_tokens SET event_enabled=1 WHERE user_id=2');
     for (const [blocker, blocked] of [[1, 2], [2, 1]]) {
       db.exec('DELETE FROM user_blocks');
       db.prepare('INSERT INTO user_blocks VALUES (?,?)').run(blocker, blocked);
@@ -231,6 +235,9 @@ test('recognition reply only reaches the active requester and respects both bloc
     assert.deepEqual(sent.at(-1).tokens, ['owner-token']);
     assert.equal(sent.at(-1).dayIndex, 2);
     assert.equal(sent.at(-1).responderName, 'peer');
+    db.exec('UPDATE device_push_tokens SET event_enabled=0 WHERE user_id=1');
+    assert.equal((await notifications.recognitionResponded(payload)).sent, 0);
+    db.exec('UPDATE device_push_tokens SET event_enabled=1 WHERE user_id=1');
     for (const [blocker, blocked] of [[1, 2], [2, 1]]) {
       db.exec('DELETE FROM user_blocks');
       db.prepare('INSERT INTO user_blocks VALUES (?,?)').run(blocker, blocked);

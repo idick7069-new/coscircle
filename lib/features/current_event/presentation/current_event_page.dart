@@ -1,3 +1,4 @@
+import '../../../shared/widgets/photo_preview.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -1929,7 +1930,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                               borderRadius: BorderRadius.circular(
                                 CosUi.radiusLg,
                               ),
-                              child: Image(
+                              child: PhotoPreview(
                                 image: pickedImageProvider(
                                   location.outfitImageUrl,
                                 )!,

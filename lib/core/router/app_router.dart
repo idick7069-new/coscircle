@@ -1,3 +1,4 @@
+import '../../features/social/presentation/social_page.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/material.dart';
@@ -55,6 +56,21 @@ final appRouter = GoRouter(
     return null;
   },
   routes: [
+    GoRoute(
+      path: '/friends',
+      builder: (context, state) => LegalAcceptanceGate(
+        child: Scaffold(
+          appBar: AppBar(
+            title: const Text('戳友'),
+            leading: IconButton(
+              icon: const Icon(Icons.arrow_back),
+              onPressed: () => context.go('/'),
+            ),
+          ),
+          body: const SafeArea(child: SocialPage(initialIndex: 2)),
+        ),
+      ),
+    ),
     GoRoute(
       path: '/feed/:id',
       builder: (context, state) => LegalAcceptanceGate(

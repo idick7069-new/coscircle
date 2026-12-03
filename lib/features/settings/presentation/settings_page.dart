@@ -85,6 +85,7 @@ class SettingsPage extends ConsumerWidget {
         _SettingsSection(
           title: 'App 體驗',
           children: [
+            const _RecognitionNotificationToggle(social: true),
             const _RecognitionNotificationToggle(),
             _SettingsAction(
               icon: Icons.palette_outlined,
@@ -703,7 +704,8 @@ class _SubmitEventActionBar extends StatelessWidget {
 }
 
 class _RecognitionNotificationToggle extends ConsumerStatefulWidget {
-  const _RecognitionNotificationToggle();
+  const _RecognitionNotificationToggle({this.social = false});
+  final bool social;
 
   @override
   ConsumerState<_RecognitionNotificationToggle> createState() =>
@@ -713,6 +715,10 @@ class _RecognitionNotificationToggle extends ConsumerStatefulWidget {
 class _RecognitionNotificationToggleState
     extends ConsumerState<_RecognitionNotificationToggle>
     with WidgetsBindingObserver {
+  String get _title => widget.social ? '社群互動' : '現場認親／集合';
+  Future<bool> _readEnabled() => widget.social
+      ? _push.socialNotificationsEnabled()
+      : _push.notificationsEnabled();
   bool? _enabled;
   bool _busy = false;
   String? _error;
@@ -736,10 +742,7 @@ class _RecognitionNotificationToggleState
 
   void _notificationStateChanged() {
     if (!mounted || _busy) return;
-    setState(() {
-      _enabled = _push.activeNotifications.value;
-      _error = null;
-    });
+    _refresh();
   }
 
   @override
@@ -749,9 +752,7 @@ class _RecognitionNotificationToggleState
 
   Future<void> _refresh() async {
     try {
-      final enabled = await ref
-          .read(pushNotificationServiceProvider)
-          .notificationsEnabled();
+      final enabled = await _readEnabled();
       if (mounted && !_busy) {
         setState(() {
           _enabled = enabled;
@@ -768,9 +769,9 @@ class _RecognitionNotificationToggleState
     setState(() => _busy = true);
     final success = await runUserAction(
       context,
-      () => ref
-          .read(pushNotificationServiceProvider)
-          .setNotificationsEnabled(enabled),
+      () => widget.social
+          ? _push.setSocialNotificationsEnabled(enabled)
+          : _push.setNotificationsEnabled(enabled),
     );
     if (!mounted) return;
     setState(() {
@@ -779,7 +780,7 @@ class _RecognitionNotificationToggleState
     });
     if (success) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(enabled ? '認親通知已開啟' : '此裝置的認親通知已關閉')),
+        SnackBar(content: Text(enabled ? '$_title通知已開啟' : '此裝置的$_title通知已關閉')),
       );
     }
   }
@@ -789,7 +790,7 @@ class _RecognitionNotificationToggleState
     final supported = ref.watch(pushNotificationServiceProvider).isSupported;
     if (_error != null) {
       return ListTile(
-        title: const Text('認親通知'),
+        title: Text(_title),
         subtitle: Text(_error!),
         trailing: IconButton(
           tooltip: '重新讀取通知狀態',
@@ -800,13 +801,15 @@ class _RecognitionNotificationToggleState
     }
     return SwitchListTile(
       secondary: const Icon(Icons.notifications_outlined),
-      title: const Text('認親通知'),
+      title: Text(_title),
       subtitle: Text(
         !supported
             ? '此平台尚未支援推播通知'
             : _enabled == null
             ? '讀取通知狀態中'
-            : '接收此裝置的現場認親通知',
+            : widget.social
+            ? '戳友邀請、同意邀請、留言與按讚'
+            : '現場認親請求、回覆與小圈圈集合',
       ),
       value: _enabled ?? false,
       onChanged: !supported || _busy || _enabled == null ? null : _change,

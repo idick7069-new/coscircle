@@ -1,3 +1,4 @@
+import '../../../shared/widgets/photo_preview.dart';
 import '../../../core/repositories/feed_repository.dart';
 import '../../../core/repositories/social_repository.dart';
 import '../../../core/models/circle.dart';
@@ -1065,7 +1066,7 @@ class _OutfitImagePicker extends StatelessWidget {
                             color: scheme.secondary,
                           ),
                         )
-                      : Image(
+                      : PhotoPreview(
                           image: pickedImageProvider(imagePath!)!,
                           fit: BoxFit.cover,
                           errorBuilder: (context, error, stackTrace) =>

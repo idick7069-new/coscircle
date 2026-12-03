@@ -35,6 +35,15 @@ class _HomeShellPageState extends ConsumerState<HomeShellPage>
   }
 
   @override
+  void didUpdateWidget(covariant HomeShellPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialIndex != widget.initialIndex) {
+      _index = widget.initialIndex;
+      _visited.add(_index);
+    }
+  }
+
+  @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -81,7 +90,13 @@ class _HomeShellPageState extends ConsumerState<HomeShellPage>
       selectedCurrentEventTargetProvider,
     );
     final pages = [
-      FeedPage(isVisible: _index == 0),
+      FeedPage(
+        isVisible: _index == 0,
+        onOpenEvents: () => setState(() {
+          _visited.add(1);
+          _index = 1;
+        }),
+      ),
       EventListPage(
         isVisible: _index == 1,
         onOpenCurrentEvent: (item) {
@@ -98,7 +113,10 @@ class _HomeShellPageState extends ConsumerState<HomeShellPage>
         isVisible: _index == 2,
         eventId: selectedCurrentEventTarget?.eventId,
         dayIndex: selectedCurrentEventTarget?.dayIndex ?? 1,
-        onOpenEvents: () => setState(() => _index = 1),
+        onOpenEvents: () => setState(() {
+          _visited.add(1);
+          _index = 1;
+        }),
       ),
       const SocialPage(),
       ProfilePage(isVisible: _index == 4),

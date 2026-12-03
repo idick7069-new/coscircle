@@ -28,7 +28,8 @@ final followingProvider = FutureProvider.autoDispose<List<FollowedUser>>((ref) {
 });
 
 class SocialPage extends ConsumerWidget {
-  const SocialPage({super.key});
+  const SocialPage({super.key, this.initialIndex = 0});
+  final int initialIndex;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -47,6 +48,7 @@ class SocialPage extends ConsumerWidget {
     final tabHeight = 40 + MediaQuery.textScalerOf(context).scale(14) * 3;
 
     return DefaultTabController(
+      initialIndex: initialIndex,
       length: 4,
       child: Column(
         children: [

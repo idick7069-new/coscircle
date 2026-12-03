@@ -1,3 +1,4 @@
+import '../../../shared/widgets/photo_preview.dart';
 import 'package:flutter/material.dart';
 import '../../../core/config/app_environment.dart';
 import '../../safety/presentation/report_sheet.dart';
@@ -387,7 +388,7 @@ class _EventDetailHero extends StatelessWidget {
                       ),
                     )
                   else
-                    Image(
+                    PhotoPreview(
                       image: imageProvider,
                       fit: BoxFit.cover,
                       loadingBuilder: (context, child, progress) =>
@@ -1058,7 +1059,7 @@ class _ParticipantOutfitPreview extends StatelessWidget {
   Widget build(BuildContext context) {
     return ClipRRect(
       borderRadius: BorderRadius.circular(CosUi.radiusMd),
-      child: Image(
+      child: PhotoPreview(
         image: pickedImageProvider(participant.outfitImageUrl)!,
         height: 220,
         width: double.infinity,

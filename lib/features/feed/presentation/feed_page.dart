@@ -1,3 +1,4 @@
+import '../../../shared/widgets/photo_preview.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -41,9 +42,15 @@ void feedError(BuildContext context, Object error) {
 }
 
 class FeedPage extends ConsumerWidget {
-  const FeedPage({super.key, this.eventId, this.isVisible = true});
+  const FeedPage({
+    super.key,
+    this.eventId,
+    this.isVisible = true,
+    this.onOpenEvents,
+  });
   final String? eventId;
   final bool isVisible;
+  final VoidCallback? onOpenEvents;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final session = ref.watch(feedSessionProvider);
@@ -51,14 +58,21 @@ class FeedPage extends ConsumerWidget {
       key: ValueKey('$session-$eventId'),
       eventId: eventId,
       isVisible: isVisible,
+      onOpenEvents: onOpenEvents,
     );
   }
 }
 
 class _FeedWall extends ConsumerStatefulWidget {
-  const _FeedWall({super.key, this.eventId, required this.isVisible});
+  const _FeedWall({
+    super.key,
+    this.eventId,
+    required this.isVisible,
+    this.onOpenEvents,
+  });
   final String? eventId;
   final bool isVisible;
+  final VoidCallback? onOpenEvents;
   @override
   ConsumerState<_FeedWall> createState() => _FeedWallState();
 }
@@ -158,8 +172,11 @@ class _FeedWallState extends ConsumerState<_FeedWall> {
   Future<void> _compose({required bool booking}) async {
     final saved = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
-        builder: (_) =>
-            FeedComposerPage(booking: booking, initialEventId: widget.eventId),
+        builder: (_) => FeedComposerPage(
+          booking: booking,
+          initialEventId: widget.eventId,
+          onOpenEvents: widget.onOpenEvents,
+        ),
       ),
     );
     if (saved == true && mounted) await _load();
@@ -347,7 +364,16 @@ class _FeedWallState extends ConsumerState<_FeedWall> {
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 12),
                         child: FeedPostCard(
+                          key: ValueKey(post.id),
                           post: post,
+                          onUpdated: (updated) {
+                            final index = _posts.indexWhere(
+                              (p) => p.id == updated.id,
+                            );
+                            if (index >= 0) {
+                              setState(() => _posts[index] = updated);
+                            }
+                          },
                           onChanged: () => _load(),
                           onOpen: () async {
                             await context.push('/feed/${post.id}');
@@ -370,15 +396,50 @@ class FeedPostCard extends ConsumerStatefulWidget {
     required this.post,
     this.onChanged,
     this.onOpen,
+    this.onUpdated,
   });
   final FeedPost post;
   final VoidCallback? onChanged, onOpen;
+  final ValueChanged<FeedPost>? onUpdated;
   @override
   ConsumerState<FeedPostCard> createState() => _FeedPostCardState();
 }
 
 class _FeedPostCardState extends ConsumerState<FeedPostCard> {
   bool _busy = false;
+  FeedPost? _updatedPost;
+  FeedPost get _post => _updatedPost ?? widget.post;
+
+  @override
+  void didUpdateWidget(covariant FeedPostCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.post, widget.post)) _updatedPost = null;
+  }
+
+  Future<void> _toggleLike() async {
+    if (_busy) return;
+    final post = _post;
+    setState(() => _busy = true);
+    try {
+      await ref.read(feedRepositoryProvider).like(post.id, !post.liked);
+      if (!mounted) return;
+      final updated = FeedPost({
+        ...post.data,
+        'liked': !post.liked,
+        'likeCount': (post.count('likeCount') + (post.liked ? -1 : 1)).clamp(
+          0,
+          1 << 31,
+        ),
+      });
+      setState(() => _updatedPost = updated);
+      widget.onUpdated?.call(updated);
+    } catch (error) {
+      if (mounted) feedError(context, error);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _action(Future<void> Function() action) async {
     if (_busy) return;
     setState(() => _busy = true);
@@ -394,7 +455,7 @@ class _FeedPostCardState extends ConsumerState<FeedPostCard> {
 
   @override
   Widget build(BuildContext context) {
-    final p = widget.post, scheme = Theme.of(context).colorScheme;
+    final p = _post, scheme = Theme.of(context).colorScheme;
     final profile = p.data.containsKey('isMe')
         ? null
         : ref.watch(_feedOwnProfileProvider).asData?.value;
@@ -408,7 +469,11 @@ class _FeedPostCardState extends ConsumerState<FeedPostCard> {
           Row(
             children: [
               InkWell(
-                onTap: p.publicCode.isEmpty
+                onTap: p.avatarUrl.isNotEmpty
+                    ? () => showPhotoPreview(context, [
+                        pickedImageProvider(p.avatarUrl)!,
+                      ])
+                    : p.publicCode.isEmpty
                     ? null
                     : () => context.push('/profiles/${p.publicCode}'),
                 child: CircleAvatar(
@@ -562,32 +627,12 @@ class _FeedPostCardState extends ConsumerState<FeedPostCard> {
                               .toDouble() /
                           (images.length == 1 ? 1 : 2);
                       return InkWell(
-                        onTap: () => showDialog<void>(
-                          context: context,
-                          builder: (_) => Dialog(
-                            child: Stack(
-                              children: [
-                                InteractiveViewer(
-                                  child: Image(
-                                    image: pickedImageProvider(url)!,
-                                    errorBuilder: (_, e, st) => const SizedBox(
-                                      height: 120,
-                                      child: Center(child: Text('圖片已無法顯示')),
-                                    ),
-                                  ),
-                                ),
-                                Positioned(
-                                  top: 0,
-                                  right: 0,
-                                  child: IconButton(
-                                    tooltip: '關閉圖片',
-                                    onPressed: () => Navigator.pop(context),
-                                    icon: const Icon(Icons.close),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
+                        onTap: () => showPhotoPreview(
+                          context,
+                          images
+                              .map((image) => pickedImageProvider(image)!)
+                              .toList(),
+                          initialIndex: images.indexOf(url),
                         ),
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(8),
@@ -617,13 +662,7 @@ class _FeedPostCardState extends ConsumerState<FeedPostCard> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               TextButton.icon(
-                onPressed: _busy
-                    ? null
-                    : () => _action(
-                        () => ref
-                            .read(feedRepositoryProvider)
-                            .like(p.id, !p.liked),
-                      ),
+                onPressed: _busy ? null : _toggleLike,
                 icon: Icon(
                   p.liked ? Icons.favorite : Icons.favorite_border,
                   color: p.liked ? scheme.primary : null,

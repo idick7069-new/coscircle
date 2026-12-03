@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:intl/intl.dart';
+import 'package:image_picker/image_picker.dart' show ImagePicker, ImageSource;
 import 'package:share_plus/share_plus.dart';
 
 import '../../../core/models/event.dart';
@@ -22,10 +23,12 @@ class EventBookingSharePage extends StatefulWidget {
     super.key,
     required this.event,
     required this.bookings,
+    this.imagePicker,
   });
 
   final CosEvent event;
   final List<EventParticipant> bookings;
+  final ImagePicker? imagePicker;
 
   @override
   State<EventBookingSharePage> createState() => _EventBookingSharePageState();
@@ -48,6 +51,7 @@ class _EventBookingSharePageState extends State<EventBookingSharePage> {
     AppTheme.coral,
     AppTheme.raisedPanel,
     Color(0xff302c50),
+    Colors.transparent,
   ];
 
   final _boundaryKey = GlobalKey();
@@ -60,6 +64,12 @@ class _EventBookingSharePageState extends State<EventBookingSharePage> {
   late final Map<int, Color> _labelBackgroundColorByDay;
   late final Map<int, double> _labelBorderRadiusByDay;
   late final TextEditingController _messageController;
+  final Map<int, Uint8List> _photoBytes = {};
+  _EditableTransform _messageTransform = const _EditableTransform(
+    offset: Offset(66, 760),
+  );
+  Color _messageBackgroundColor = AppTheme.raisedPanel;
+  int? _pickingPhoto;
   _SelectedShareLayer? _selectedLayer;
   _EditableTransform _gestureStartTransform = const _EditableTransform();
   Offset _gestureStartFocalPoint = Offset.zero;
@@ -132,7 +142,7 @@ class _EventBookingSharePageState extends State<EventBookingSharePage> {
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
           child: FilledButton.icon(
-            onPressed: _sharing ? null : _shareImage,
+            onPressed: _sharing || _pickingPhoto != null ? null : _shareImage,
             icon: _sharing
                 ? CosLoadingPulse(
                     color: Theme.of(context).colorScheme.onPrimary,
@@ -174,7 +184,7 @@ class _EventBookingSharePageState extends State<EventBookingSharePage> {
                       padding: const EdgeInsets.fromLTRB(4, 2, 4, 10),
                       child: CosSectionHeader(
                         title: '分享圖預覽',
-                        subtitle: '點選照片或角色名後，可直接拖曳、縮放與旋轉',
+                        subtitle: '點選照片、角色名或備註後，可拖曳、縮放與旋轉',
                         icon: Icons.dashboard_customize_outlined,
                         trailing: CosBadge(
                           label: '1800 x 1200',
@@ -190,6 +200,7 @@ class _EventBookingSharePageState extends State<EventBookingSharePage> {
                       child: GestureDetector(
                         key: _previewKey,
                         behavior: HitTestBehavior.translucent,
+                        onTap: () => setState(() => _selectedLayer = null),
                         onScaleStart: _handlePreviewScaleStart,
                         onScaleUpdate: _handlePreviewScaleUpdate,
                         child: AspectRatio(
@@ -208,6 +219,7 @@ class _EventBookingSharePageState extends State<EventBookingSharePage> {
                                     backgroundColor: _backgroundColor,
                                     dayCount: _dayCount,
                                     photoTransforms: _photoTransforms,
+                                    photoBytes: _photoBytes,
                                     labelControllers: _labelControllers,
                                     labelTransforms: _labelTransforms,
                                     labelFontSizes: _labelFontSizes,
@@ -215,6 +227,9 @@ class _EventBookingSharePageState extends State<EventBookingSharePage> {
                                         _labelBackgroundColorByDay,
                                     labelBorderRadii: _labelBorderRadiusByDay,
                                     message: _messageController.text,
+                                    messageTransform: _messageTransform,
+                                    messageBackgroundColor:
+                                        _messageBackgroundColor,
                                     selectedLayer: _sharing
                                         ? null
                                         : _selectedLayer,
@@ -242,7 +257,7 @@ class _EventBookingSharePageState extends State<EventBookingSharePage> {
             _ShareQuickActionPanel(
               dayCount: _dayCount,
               selectedLayer: _selectedLayer,
-              sharing: _sharing,
+              sharing: _sharing || _pickingPhoto != null,
               onShare: _shareImage,
             ),
             const SizedBox(height: 16),
@@ -276,14 +291,39 @@ class _EventBookingSharePageState extends State<EventBookingSharePage> {
             const SizedBox(height: 16),
             _ShareEditorPanel(
               title: '備註',
-              subtitle: '同步顯示在左側留言欄，適合放認親方式或交流提醒',
+              subtitle: '點選預覽圖中的備註，可拖曳、縮放與旋轉',
               icon: Icons.chat_bubble_outline,
-              child: TextField(
-                controller: _messageController,
-                decoration: const InputDecoration(labelText: '留言內容'),
-                minLines: 2,
-                maxLines: 4,
-                onChanged: (_) => setState(() {}),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: _messageController,
+                    decoration: const InputDecoration(labelText: '留言內容'),
+                    minLines: 2,
+                    maxLines: 4,
+                    onChanged: (_) => setState(() {}),
+                  ),
+                  const SizedBox(height: 12),
+                  _ControlRow(
+                    label: '背景',
+                    child: _PresetPaletteRow(
+                      colors: _labelBackgroundColors,
+                      selectedColor: _messageBackgroundColor,
+                      onChanged: (color) =>
+                          setState(() => _messageBackgroundColor = color),
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: () => setState(() {
+                      _messageTransform = const _EditableTransform(
+                        offset: Offset(66, 760),
+                      );
+                      _selectedLayer = _SelectedShareLayer.message();
+                    }),
+                    icon: const PixelIcon(Icons.refresh),
+                    label: const Text('重置備註位置'),
+                  ),
+                ],
               ),
             ),
             const SizedBox(height: 16),
@@ -291,12 +331,50 @@ class _EventBookingSharePageState extends State<EventBookingSharePage> {
             const SizedBox(height: 12),
             for (var index = 1; index <= _dayCount; index += 1) ...[
               _ShareEditorPanel(
-                title: 'D$index 角色名',
-                subtitle: '字級、底色和圓角會直接反映在預覽圖',
+                title: 'D$index 照片與角色名',
+                subtitle: '補選照片，並調整角色名的字級、底色和圓角',
                 icon: Icons.badge_outlined,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (_bookingForDay(index) != null) ...[
+                      OutlinedButton.icon(
+                        onPressed: _sharing || _pickingPhoto != null
+                            ? null
+                            : () => _pickPhoto(index),
+                        icon: const PixelIcon(
+                          Icons.add_photo_alternate_outlined,
+                        ),
+                        label: Text(
+                          _pickingPhoto == index
+                              ? '讀取照片中…'
+                              : _photoBytes.containsKey(index) ||
+                                    _bookingForDay(
+                                      index,
+                                    )!.outfitImageUrl.isNotEmpty
+                              ? '更換 D$index 照片'
+                              : '新增 D$index 照片',
+                        ),
+                      ),
+                      if (_photoBytes.containsKey(index))
+                        TextButton(
+                          onPressed: _sharing || _pickingPhoto != null
+                              ? null
+                              : () => setState(() {
+                                  _photoBytes.remove(index);
+                                  _photoTransforms[index] =
+                                      const _EditableTransform();
+                                  _selectedLayer = null;
+                                }),
+                          child: Text(
+                            _bookingForDay(index)!.outfitImageUrl.isEmpty
+                                ? '移除自選照片'
+                                : '還原預定照片',
+                          ),
+                        ),
+                      const Text('自選照片僅用於分享圖，不會修改場次預定。'),
+                      const SizedBox(height: 12),
+                    ],
                     TextField(
                       controller: _labelControllers[index],
                       decoration: InputDecoration(
@@ -405,6 +483,45 @@ class _EventBookingSharePageState extends State<EventBookingSharePage> {
     );
   }
 
+  Future<void> _pickPhoto(int dayIndex) async {
+    if (_sharing || _pickingPhoto != null || _bookingForDay(dayIndex) == null) {
+      return;
+    }
+    setState(() => _pickingPhoto = dayIndex);
+    try {
+      final file = await (widget.imagePicker ?? ImagePicker()).pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 2000,
+        maxHeight: 2400,
+        imageQuality: 90,
+      );
+      if (file == null) return;
+      final bytes = await file.readAsBytes();
+      if (!mounted) return;
+      Object? imageError;
+      await precacheImage(
+        MemoryImage(bytes),
+        context,
+        onError: (error, _) => imageError = error,
+      );
+      if (imageError != null) throw imageError!;
+      if (!mounted) return;
+      setState(() {
+        _photoBytes[dayIndex] = bytes;
+        _photoTransforms[dayIndex] = const _EditableTransform();
+        _selectedLayer = _SelectedShareLayer.photo(dayIndex);
+      });
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('讀取照片失敗：${userFacingError(error)}')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _pickingPhoto = null);
+    }
+  }
+
   void _handlePreviewScaleStart(ScaleStartDetails details) {
     final layer = _selectedLayer;
     if (_sharing || layer == null) return;
@@ -430,6 +547,8 @@ class _EventBookingSharePageState extends State<EventBookingSharePage> {
     setState(() {
       if (layer.kind == _ShareLayerKind.photo) {
         _photoTransforms[layer.dayIndex] = next;
+      } else if (layer.kind == _ShareLayerKind.message) {
+        _messageTransform = next;
       } else {
         _labelTransforms[layer.dayIndex] = next;
       }
@@ -463,6 +582,7 @@ class _EventBookingSharePageState extends State<EventBookingSharePage> {
   }
 
   _EditableTransform _transformForLayer(_SelectedShareLayer layer) {
+    if (layer.kind == _ShareLayerKind.message) return _messageTransform;
     if (layer.kind == _ShareLayerKind.photo) {
       return _photoTransforms[layer.dayIndex] ?? const _EditableTransform();
     }
@@ -471,7 +591,7 @@ class _EventBookingSharePageState extends State<EventBookingSharePage> {
   }
 
   Future<void> _shareImage() async {
-    if (_sharing) return;
+    if (_sharing || _pickingPhoto != null) return;
     setState(() => _sharing = true);
     try {
       await WidgetsBinding.instance.endOfFrame;
@@ -530,11 +650,7 @@ class _ShareComposerHero extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final layerLabel = selectedLayer == null
-        ? '等待選取'
-        : selectedLayer!.kind == _ShareLayerKind.photo
-        ? 'D${selectedLayer!.dayIndex} 照片'
-        : 'D${selectedLayer!.dayIndex} 角色名';
+    final layerLabel = selectedLayer?.name ?? '等待選取';
     final dateText = DateFormat('MM/dd', 'zh_TW').format(event.startDate);
 
     return CosReveal(
@@ -625,14 +741,10 @@ class _ShareGestureHint extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final selected = selectedLayer;
-    final title = selected == null
-        ? '尚未選取圖層'
-        : selected.kind == _ShareLayerKind.photo
-        ? '正在編輯 D${selected.dayIndex} 照片'
-        : '正在編輯 D${selected.dayIndex} 角色名';
+    final title = selected == null ? '尚未選取圖層' : '正在編輯 ${selected.name}';
     final description = selected == null
-        ? '點選預覽圖中的照片或角色名，再拖曳、雙指縮放旋轉'
-        : dayCount > 1
+        ? '點選預覽圖中的照片、角色名或備註，再拖曳、雙指縮放旋轉'
+        : dayCount > 1 && selected.kind != _ShareLayerKind.message
         ? '目前只會調整 D${selected.dayIndex} 的圖層'
         : '拖曳、雙指縮放或旋轉，調整到適合社群分享的位置';
 
@@ -702,11 +814,7 @@ class _ShareQuickActionPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final layerText = selectedLayer == null
-        ? '尚未選取'
-        : selectedLayer!.kind == _ShareLayerKind.photo
-        ? 'D${selectedLayer!.dayIndex} 照片'
-        : 'D${selectedLayer!.dayIndex} 角色名';
+    final layerText = selectedLayer?.name ?? '尚未選取';
 
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -929,12 +1037,15 @@ class _ShareCanvas extends StatelessWidget {
     required this.backgroundColor,
     required this.dayCount,
     required this.photoTransforms,
+    required this.photoBytes,
     required this.labelControllers,
     required this.labelTransforms,
     required this.labelFontSizes,
     required this.labelBackgroundColors,
     required this.labelBorderRadii,
     required this.message,
+    required this.messageTransform,
+    required this.messageBackgroundColor,
     required this.selectedLayer,
     required this.onLayerSelected,
   });
@@ -944,12 +1055,15 @@ class _ShareCanvas extends StatelessWidget {
   final Color backgroundColor;
   final int dayCount;
   final Map<int, _EditableTransform> photoTransforms;
+  final Map<int, Uint8List> photoBytes;
   final Map<int, TextEditingController> labelControllers;
   final Map<int, _EditableTransform> labelTransforms;
   final Map<int, double> labelFontSizes;
   final Map<int, Color> labelBackgroundColors;
   final Map<int, double> labelBorderRadii;
   final String message;
+  final _EditableTransform messageTransform;
+  final Color messageBackgroundColor;
   final _SelectedShareLayer? selectedLayer;
   final ValueChanged<_SelectedShareLayer> onLayerSelected;
 
@@ -978,7 +1092,6 @@ class _ShareCanvas extends StatelessWidget {
             child: _InfoPanel(
               event: event,
               participant: primary,
-              message: message,
               accent: accent,
               secondary: secondary,
             ),
@@ -1009,6 +1122,7 @@ class _ShareCanvas extends StatelessWidget {
                             participant: bookings
                                 .where((item) => item.dayIndex == dayIndex)
                                 .firstOrNull,
+                            photoBytes: photoBytes[dayIndex],
                             photoTransform:
                                 photoTransforms[dayIndex] ??
                                 const _EditableTransform(),
@@ -1041,6 +1155,36 @@ class _ShareCanvas extends StatelessWidget {
             bottom: 72,
             child: _TicketPerforation(color: accent.withValues(alpha: 0.35)),
           ),
+          if (message.trim().isNotEmpty)
+            Positioned.fill(
+              child: _TransformableLayer(
+                key: const ValueKey('share-message-layer'),
+                transform: messageTransform,
+                isSelected: selectedLayer == _SelectedShareLayer.message(),
+                onSelected: () =>
+                    onLayerSelected(_SelectedShareLayer.message()),
+                child: Container(
+                  key: const ValueKey('share-message-background'),
+                  width: 422,
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: messageBackgroundColor,
+                    borderRadius: BorderRadius.circular(CosUi.radiusMd),
+                  ),
+                  child: Text(
+                    message,
+                    maxLines: 5,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: _readableTextColor(messageBackgroundColor),
+                      fontSize: 44,
+                      fontWeight: FontWeight.w900,
+                      height: 1.04,
+                    ),
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -1166,14 +1310,12 @@ class _InfoPanel extends StatelessWidget {
   const _InfoPanel({
     required this.event,
     required this.participant,
-    required this.message,
     required this.accent,
     required this.secondary,
   });
 
   final CosEvent event;
   final EventParticipant participant;
-  final String message;
   final Color accent;
   final Color secondary;
 
@@ -1265,13 +1407,7 @@ class _InfoPanel extends StatelessWidget {
               accent: accent,
             ),
             const SizedBox(height: 12),
-            _Box(
-              label: '留言',
-              text: message,
-              maxLines: 5,
-              contentFontSize: 44,
-              accent: secondary,
-            ),
+            const Spacer(flex: 5),
             const SizedBox(height: 8),
             Text(
               '#${eventDisplayName(event).replaceAll(' ', '')} #cosplay #CosCircle',
@@ -1412,6 +1548,7 @@ class _DayColumn extends StatelessWidget {
     required this.event,
     required this.dayIndex,
     required this.participant,
+    required this.photoBytes,
     required this.photoTransform,
     required this.labelController,
     required this.labelTransform,
@@ -1427,6 +1564,7 @@ class _DayColumn extends StatelessWidget {
   final CosEvent event;
   final int dayIndex;
   final EventParticipant? participant;
+  final Uint8List? photoBytes;
   final _EditableTransform photoTransform;
   final TextEditingController labelController;
   final _EditableTransform labelTransform;
@@ -1496,7 +1634,8 @@ class _DayColumn extends StatelessWidget {
                 child: Stack(
                   clipBehavior: Clip.hardEdge,
                   children: [
-                    if (participant?.outfitImageUrl.isNotEmpty == true)
+                    if (photoBytes != null ||
+                        participant?.outfitImageUrl.isNotEmpty == true)
                       Positioned.fill(
                         child: _TransformableLayer(
                           transform: photoTransform,
@@ -1505,9 +1644,12 @@ class _DayColumn extends StatelessWidget {
                           maxScale: 5,
                           onSelected: () => onLayerSelected(photoLayer),
                           child: Image(
-                            image: pickedImageProvider(
-                              participant!.outfitImageUrl,
-                            )!,
+                            key: ValueKey('share-photo-$dayIndex'),
+                            image: photoBytes != null
+                                ? MemoryImage(photoBytes!)
+                                : pickedImageProvider(
+                                    participant!.outfitImageUrl,
+                                  )!,
                             fit: BoxFit.cover,
                             width: constraints.maxWidth * 1.18,
                             height: constraints.maxHeight * 1.18,
@@ -1564,6 +1706,7 @@ class _DayColumn extends StatelessWidget {
                           maxScale: 4,
                           onSelected: () => onLayerSelected(labelLayer),
                           child: DecoratedBox(
+                            key: ValueKey('share-label-background-$dayIndex'),
                             decoration: BoxDecoration(
                               color: labelBackgroundColor,
                               borderRadius: BorderRadius.circular(
@@ -1639,6 +1782,7 @@ class _DayColumn extends StatelessWidget {
 
 class _TransformableLayer extends StatefulWidget {
   const _TransformableLayer({
+    super.key,
     required this.transform,
     required this.isSelected,
     required this.onSelected,
@@ -1822,7 +1966,17 @@ class _ColorSwatchButton extends StatelessWidget {
                 ]
               : null,
         ),
-        child: selected
+        child: color.a == 0
+            ? Center(
+                child: Text(
+                  '無',
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onSurface,
+                    fontSize: 14,
+                  ),
+                ),
+              )
+            : selected
             ? PixelIcon(Icons.check, size: 18, color: _readableTextColor(color))
             : null,
       ),
@@ -1841,6 +1995,15 @@ class _SelectedShareLayer {
     return _SelectedShareLayer._(dayIndex, _ShareLayerKind.label);
   }
 
+  factory _SelectedShareLayer.message() =>
+      const _SelectedShareLayer._(0, _ShareLayerKind.message);
+
+  String get name => switch (kind) {
+    _ShareLayerKind.photo => 'D$dayIndex 照片',
+    _ShareLayerKind.label => 'D$dayIndex 角色名',
+    _ShareLayerKind.message => '備註',
+  };
+
   final int dayIndex;
   final _ShareLayerKind kind;
 
@@ -1855,7 +2018,7 @@ class _SelectedShareLayer {
   int get hashCode => Object.hash(dayIndex, kind);
 }
 
-enum _ShareLayerKind { photo, label }
+enum _ShareLayerKind { photo, label, message }
 
 class _EditableTransform {
   const _EditableTransform({

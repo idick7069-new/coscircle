@@ -1,3 +1,4 @@
+import '../../../shared/widgets/photo_preview.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -6,6 +7,7 @@ import '../../../core/models/feed_post.dart';
 import '../../../core/models/work.dart';
 import '../../../core/models/circle.dart';
 import '../../../core/models/event.dart';
+import '../../../core/models/meetup_point.dart' show taipeiDateTime;
 import '../../../core/models/participant.dart';
 import '../../../core/repositories/feed_repository.dart';
 import '../../../core/repositories/event_repository.dart';
@@ -22,10 +24,12 @@ class FeedComposerPage extends ConsumerStatefulWidget {
     this.booking = false,
     this.initialEventId,
     this.existing,
+    this.onOpenEvents,
   });
   final bool booking;
   final String? initialEventId;
   final FeedPost? existing;
+  final VoidCallback? onOpenEvents;
   @override
   ConsumerState<FeedComposerPage> createState() => _FeedComposerPageState();
 }
@@ -90,7 +94,9 @@ class _FeedComposerPageState extends ConsumerState<FeedComposerPage> {
           : <String, List<EventParticipant>>{};
       if (!mounted) return;
       _bookings.clear();
+      final today = taipeiDateTime(DateTime.now());
       for (final e in events) {
+        if (e.status(today) == EventStatus.ended) continue;
         for (final b in bookings[e.id] ?? <EventParticipant>[]) {
           if (widget.initialEventId == null || e.id == widget.initialEventId) {
             _bookings.add((event: e, participant: b));
@@ -404,9 +410,21 @@ class _FeedComposerPageState extends ConsumerState<FeedComposerPage> {
                       else if (_bookings.isEmpty)
                         Column(
                           children: [
-                            const Text('先發佈一筆場次預定，再分享給同好。'),
+                            const Text('目前還沒有可分享的預定，先到行事曆選擇活動並發布預定。'),
                             TextButton(
-                              onPressed: () => context.go('/?tab=events'),
+                              onPressed: () {
+                                final openEvents = widget.onOpenEvents;
+                                final router = openEvents == null
+                                    ? GoRouter.of(context)
+                                    : null;
+                                setState(() => _allowClose = true);
+                                Navigator.of(context).pop();
+                                if (openEvents != null) {
+                                  openEvents();
+                                } else {
+                                  router!.go('/?tab=events');
+                                }
+                              },
                               child: const Text('前往活動頁'),
                             ),
                           ],
@@ -504,7 +522,7 @@ class _FeedComposerPageState extends ConsumerState<FeedComposerPage> {
                         for (final url in _images)
                           Stack(
                             children: [
-                              Image(
+                              PhotoPreview(
                                 image: pickedImageProvider(url)!,
                                 width: 100,
                                 height: 100,
@@ -530,7 +548,7 @@ class _FeedComposerPageState extends ConsumerState<FeedComposerPage> {
                         for (final f in _picked)
                           Stack(
                             children: [
-                              Image(
+                              PhotoPreview(
                                 image: pickedImageProvider(f.path)!,
                                 width: 100,
                                 height: 100,

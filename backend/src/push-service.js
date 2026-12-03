@@ -51,7 +51,14 @@ export async function sendMeetupPush({tokens, meetupId, eventId, dayIndex, creat
   });
 }
 
-async function sendEventPush({tokens, notification, data}) {
+export async function sendSocialPush({tokens, type, postId, requestId}) {
+  const messages = {friend_invite: '有人向你送出戳友邀請', friend_accepted: '對方已同意你的戳友邀請', like: '有人對你的貼文按讚', comment: '有人在你的貼文留言', reply: '有人回覆你的留言'};
+  if (!messages[type]) return {successCount:0, failureCount:0, invalidTokens:[]};
+  return sendEventPush({tokens, channelId:'social_interactions', notification:{title:'CosCircle 社群互動', body:messages[type]},
+    data:{type, ...(postId ? {postId} : {}), ...(requestId ? {requestId} : {})}});
+}
+
+async function sendEventPush({tokens, notification, data, channelId = 'recognition_requests'}) {
   const app = getFirebaseApp();
   const activeTokens = [...new Set(tokens.map((token) => String(token).trim()))].filter(
     Boolean,
@@ -67,7 +74,7 @@ async function sendEventPush({tokens, notification, data}) {
     android: {
       priority: 'high',
       notification: {
-        channelId: 'recognition_requests',
+        channelId,
         priority: 'high',
       },
     },

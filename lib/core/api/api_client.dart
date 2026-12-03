@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -325,8 +323,5 @@ class ApiClient {
 }
 
 String _defaultBaseUrl() {
-  const devLanBaseUrl = 'https://34.187.168.222/api';
-  if (kIsWeb) return devLanBaseUrl;
-  if (Platform.isAndroid || Platform.isIOS) return devLanBaseUrl;
-  return devLanBaseUrl;
+  return 'https://coscircle.app/api';
 }

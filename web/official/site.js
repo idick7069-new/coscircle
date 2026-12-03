@@ -59,11 +59,10 @@
 
   if (!document.getElementById('testing-status')) return;
   // URLs are published only after the project's actual tester entries are supplied.
-  fetch('/official/android-testing.json?v=20261119-2', { cache: 'no-store' })
+  fetch('/official/android-testing.json?v=20261127-1', { cache: 'no-store' })
     .then(response => { if (!response.ok) throw new Error('configuration unavailable'); return response.json(); })
     .then(config => {
-      let ready = 0;
-      for (const kind of ['optIn', 'store']) {
+      for (const kind of ['enroll', 'optIn', 'store']) {
         const value = config[kind];
         if (typeof value !== 'string' || !value.trim()) continue;
         let url;
@@ -74,13 +73,12 @@
         link.hidden = false;
         const pending = document.querySelector(`[data-pending="${kind}"]`);
         if (pending) pending.hidden = true;
-        ready++;
       }
-      if (ready === 2) {
-        document.getElementById('testing-status').textContent = '測試與安裝連結已提供。請依序完成以下步驟；實際資格與版本是否可用，以 Google Play 顯示為準。';
+      if (typeof config.statusMessage === 'string' && config.statusMessage.trim()) {
+        document.getElementById('testing-status').textContent = config.statusMessage;
       }
     })
     .catch(() => {
-      document.getElementById('testing-status').textContent = '可使用下方連結加入測試與前往商店；實際資格與版本是否可用，以 Google Play 顯示為準。';
+      // Keep the static guide and its review-status notice when configuration is unavailable.
     });
 })();

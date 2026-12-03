@@ -1,3 +1,6 @@
+import '../../../shared/widgets/profile_share_actions.dart';
+import '../../../shared/widgets/photo_preview.dart';
+import '../../../core/utils/open_web_link.dart';
 import '../../../core/repositories/feed_repository.dart';
 import 'dart:typed_data';
 
@@ -615,6 +618,13 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
                         textAlign: TextAlign.center,
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
+                      const SizedBox(height: 12),
+                      ProfileShareActions(
+                        url: url,
+                        nickname: profile.nickname.isEmpty
+                            ? 'CosCircle'
+                            : profile.nickname,
+                      ),
                     ],
                   ),
                 ),
@@ -714,6 +724,9 @@ class _ProfileSummary extends StatelessWidget {
                 _InfoTile(
                   icon: Icons.facebook,
                   label: 'Facebook',
+                  onTap: profile.facebookUrl.isEmpty
+                      ? null
+                      : () => openWebLink(context, profile.facebookUrl),
                   value: profile.facebookUrl.isEmpty
                       ? '尚未設定'
                       : profile.facebookUrl,
@@ -2580,6 +2593,7 @@ class _EditableAvatarPreview extends StatelessWidget {
     final file = pickedAvatar;
     if (file == null) {
       return MimiAvatar(
+        preview: false,
         radius: 42,
         backgroundColor: scheme.surfaceContainerHighest,
         image: pickedImageProvider(avatarUrl),
@@ -2590,6 +2604,7 @@ class _EditableAvatarPreview extends StatelessWidget {
       builder: (context, snapshot) {
         final bytes = snapshot.data;
         return MimiAvatar(
+          preview: false,
           radius: 42,
           backgroundColor: scheme.surfaceContainerHighest,
           image: bytes == null ? null : MemoryImage(bytes),
@@ -2618,8 +2633,8 @@ class _PickedXFileImage extends StatelessWidget {
             ),
           );
         }
-        return Image.memory(
-          bytes,
+        return PhotoPreview(
+          image: MemoryImage(bytes),
           fit: BoxFit.cover,
           errorBuilder: (context, error, stackTrace) =>
               const Center(child: Icon(Icons.broken_image_outlined)),
@@ -3185,7 +3200,11 @@ class _OtherPhotoGrid extends StatelessWidget {
             ),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(CosUi.radiusMd),
-              child: Image(
+              child: PhotoPreview(
+                gallery: photoUrls
+                    .map((url) => pickedImageProvider(url)!)
+                    .toList(),
+                initialIndex: index,
                 image: pickedImageProvider(photoUrls[index])!,
                 fit: BoxFit.cover,
                 errorBuilder: (context, error, stackTrace) => Container(
@@ -3302,7 +3321,7 @@ class _EditablePhotoSlot extends StatelessWidget {
                   ],
                 )
               else
-                Image(
+                PhotoPreview(
                   image: pickedImageProvider(imageUrl)!,
                   fit: BoxFit.cover,
                   errorBuilder: (context, error, stackTrace) =>
@@ -3331,17 +3350,19 @@ class _InfoTile extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.value,
+    this.onTap,
   });
 
   final IconData icon;
   final String label;
   final String value;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child: CosInfoTile(icon: icon, label: label, value: value),
+      child: CosInfoTile(icon: icon, label: label, value: value, onTap: onTap),
     );
   }
 }

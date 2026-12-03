@@ -16,6 +16,15 @@ class PermissionPush extends PushNotificationService {
   final Exception? failure;
   int requests = 0;
   bool enabled = false;
+  bool socialEnabled = false;
+  @override
+  Future<bool> socialNotificationsEnabled() async => socialEnabled;
+  @override
+  Future<void> setSocialNotificationsEnabled(bool value) async {
+    if (value) await requestPermission();
+    socialEnabled = value;
+  }
+
   @override
   bool get isSupported => true;
   @override
@@ -133,33 +142,76 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(
-        tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+        tester
+            .widget<SwitchListTile>(
+              find.widgetWithText(SwitchListTile, '現場認親／集合'),
+            )
+            .value,
         false,
       );
-      await tester.tap(find.byType(SwitchListTile));
+      await tester.tap(find.widgetWithText(SwitchListTile, '現場認親／集合'));
       await tester.pumpAndSettle();
       expect(push.requests, 1);
       expect(find.byType(SnackBar), findsOneWidget);
       expect(
-        find.text(denied ? '通知權限尚未開啟，請至系統設定允許通知' : '認親通知已開啟'),
+        find.text(denied ? '通知權限尚未開啟，請至系統設定允許通知' : '現場認親／集合通知已開啟'),
         findsOneWidget,
       );
       expect(tester.takeException(), isNull);
       expect(
-        tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+        tester
+            .widget<SwitchListTile>(
+              find.widgetWithText(SwitchListTile, '現場認親／集合'),
+            )
+            .value,
         !denied,
       );
       if (!denied) {
-        await tester.tap(find.byType(SwitchListTile));
+        await tester.tap(find.widgetWithText(SwitchListTile, '現場認親／集合'));
         await tester.pumpAndSettle();
         expect(push.enabled, false);
         expect(
-          tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+          tester
+              .widget<SwitchListTile>(
+                find.widgetWithText(SwitchListTile, '現場認親／集合'),
+              )
+              .value,
           false,
         );
       }
     });
   }
+
+  testWidgets('social and event switches can be changed independently', (
+    tester,
+  ) async {
+    final push = PermissionPush();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          profileRepositoryProvider.overrideWithValue(SafetyProfile()),
+          pushNotificationServiceProvider.overrideWithValue(push),
+        ],
+        child: const MaterialApp(home: Scaffold(body: SettingsPage())),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final social = find.widgetWithText(SwitchListTile, '社群互動');
+    final event = find.widgetWithText(SwitchListTile, '現場認親／集合');
+    await tester.ensureVisible(social);
+    await tester.tap(social);
+    await tester.pumpAndSettle();
+    expect(push.socialEnabled, true);
+    expect(push.enabled, false);
+    await tester.tap(event);
+    await tester.pumpAndSettle();
+    expect(push.socialEnabled, true);
+    expect(push.enabled, true);
+    await tester.tap(social);
+    await tester.pumpAndSettle();
+    expect(push.socialEnabled, false);
+    expect(push.enabled, true);
+  });
 
   test('unsupported platform must not silently report success', () async {
     final push = PushNotificationService(

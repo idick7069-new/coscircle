@@ -38,30 +38,81 @@ String? currentEventNotificationTarget(Map<String, dynamic> data) {
   ).toString();
 }
 
+String? socialNotificationTarget(Map<String, dynamic> data) {
+  if (const {'friend_invite', 'friend_accepted'}.contains(data['type'])) {
+    return '/friends';
+  }
+  if (!const {'like', 'comment', 'reply'}.contains(data['type'])) return null;
+  final postId = data['postId']?.toString() ?? '';
+  return RegExp(r'^[1-9][0-9]{0,19}$').hasMatch(postId)
+      ? '/feed/$postId'
+      : null;
+}
+
 class PushTokenRegistration {
   PushTokenRegistration(this._apiClient);
   final ApiClient _apiClient;
   String? _registeredToken;
   ApiSession? _session;
+  String? _preferences;
   String? get registeredToken =>
       _session?.isActive == true ? _registeredToken : null;
 
   void clear() {
     _registeredToken = null;
+    _preferences = null;
     _session = null;
   }
 
-  Future<void> sync(String token, String platform, ApiSession session) async {
+  Future<void> _pendingWrite = Future.value();
+  Future<void> sync(
+    String token,
+    String platform,
+    ApiSession session, {
+    bool socialEnabled = false,
+    bool eventEnabled = true,
+  }) {
+    final operation = _pendingWrite.then(
+      (_) => _sync(
+        token,
+        platform,
+        session,
+        socialEnabled: socialEnabled,
+        eventEnabled: eventEnabled,
+      ),
+    );
+    _pendingWrite = operation.catchError((Object _) {});
+    return operation;
+  }
+
+  Future<void> _sync(
+    String token,
+    String platform,
+    ApiSession session, {
+    bool socialEnabled = false,
+    bool eventEnabled = true,
+  }) async {
     session.checkActive();
-    if (identical(_session, session) && registeredToken == token) return;
+    final preferences = '$socialEnabled:$eventEnabled';
+    if (identical(_session, session) &&
+        registeredToken == token &&
+        _preferences == preferences) {
+      return;
+    }
     await _apiClient.post(
       '/me/push-tokens',
-      data: {'platform': platform, 'token': token},
+      data: {
+        'platform': platform,
+        'token': token,
+        'socialEnabled': socialEnabled,
+        'eventEnabled': eventEnabled,
+      },
       session: session,
     );
     session.checkActive();
     _session = session;
     _registeredToken = token;
+    _preferences = preferences;
   }
 }
 
@@ -100,12 +151,20 @@ class PushNotificationService with WidgetsBindingObserver {
   bool _initialMessageRead = false;
   String? _initialTarget;
   static const _enabledKey = 'recognition_notifications_enabled';
-  bool _notificationsEnabled = true;
+  static const _socialKey = 'social_notifications_enabled';
+  bool _eventEnabled = true;
+  bool _socialEnabled = false;
+  bool get _notificationsEnabled => _eventEnabled || _socialEnabled;
+  bool _allows(RemoteMessage message) =>
+      socialNotificationTarget(message.data) != null
+      ? _socialEnabled
+      : _eventEnabled;
   bool get isSupported => _isSupportedPlatform;
 
   Future<bool> notificationsEnabled() async {
-    _notificationsEnabled =
-        (await SharedPreferences.getInstance()).getBool(_enabledKey) ?? true;
+    final preferences = await SharedPreferences.getInstance();
+    _eventEnabled = preferences.getBool(_enabledKey) ?? true;
+    _socialEnabled = preferences.getBool(_socialKey) ?? false;
     if (!_notificationsEnabled || !_isSupportedPlatform || !_messagingReady) {
       activeNotifications.value = false;
       return false;
@@ -120,16 +179,34 @@ class PushNotificationService with WidgetsBindingObserver {
         _registration.registeredToken != null &&
         (settings.authorizationStatus == AuthorizationStatus.authorized ||
             settings.authorizationStatus == AuthorizationStatus.provisional);
-    return activeNotifications.value;
+    return activeNotifications.value && _eventEnabled;
   }
 
-  Future<void> setNotificationsEnabled(bool enabled) async {
+  bool _changingPreferences = false;
+  Future<void> _changePreferences(Future<void> Function() change) async {
+    if (_changingPreferences) throw Exception('正在更新通知設定，請稍後再試');
+    _changingPreferences = true;
+    try {
+      await change();
+    } finally {
+      _changingPreferences = false;
+    }
+  }
+
+  Future<void> setNotificationsEnabled(bool enabled) =>
+      _changePreferences(() => _setEventNotificationsEnabled(enabled));
+
+  Future<void> _setEventNotificationsEnabled(bool enabled) async {
     if (enabled) {
       await requestPermission();
       return;
     }
-    final previous = _notificationsEnabled;
-    _notificationsEnabled = false;
+    final previous = _eventEnabled;
+    if (_socialEnabled) {
+      await _setCategory(eventEnabled: false, socialEnabled: true);
+      return;
+    }
+    _eventEnabled = false;
     activeNotifications.value = false;
     _retryTimer?.cancel();
     _retryTimer = null;
@@ -159,11 +236,63 @@ class PushNotificationService with WidgetsBindingObserver {
       await deleteDeviceToken();
     } catch (_) {
       if (session == null || session.isActive) {
-        _notificationsEnabled = previous;
+        _eventEnabled = previous;
         activeNotifications.value = previous && registeredToken != null;
       }
       rethrow;
     }
+  }
+
+  Future<bool> socialNotificationsEnabled() async {
+    await notificationsEnabled();
+    return activeNotifications.value && _socialEnabled;
+  }
+
+  Future<void> setSocialNotificationsEnabled(bool enabled) =>
+      _changePreferences(
+        () => _setCategory(eventEnabled: _eventEnabled, socialEnabled: enabled),
+      );
+
+  Future<void> _setCategory({
+    required bool eventEnabled,
+    required bool socialEnabled,
+  }) async {
+    if (!_isSupportedPlatform || !_messagingReady) {
+      throw Exception('請使用 Android 或 iOS App 開啟推播通知');
+    }
+    final session = _authenticatedSession();
+    if (eventEnabled || socialEnabled) {
+      final settings = await _messaging.requestPermission(
+        alert: true,
+        badge: true,
+        sound: true,
+      );
+      session.checkActive();
+      if (settings.authorizationStatus != AuthorizationStatus.authorized &&
+          settings.authorizationStatus != AuthorizationStatus.provisional) {
+        throw Exception('通知權限尚未開啟，請至系統設定允許通知');
+      }
+    }
+    final token = registeredToken ?? await _deviceToken(session: session);
+    session.checkActive();
+    if (token == null || token.isEmpty) throw Exception('無法取得通知識別碼，請稍後再試');
+    await _registration.sync(
+      token,
+      _platformName,
+      session,
+      socialEnabled: socialEnabled,
+      eventEnabled: eventEnabled,
+    );
+    session.checkActive();
+    final preferences = await SharedPreferences.getInstance();
+    session.checkActive();
+    await preferences.setBool(_enabledKey, eventEnabled);
+    await preferences.setBool(_socialKey, socialEnabled);
+    session.checkActive();
+    _eventEnabled = eventEnabled;
+    _socialEnabled = socialEnabled;
+    activeNotifications.value = eventEnabled || socialEnabled;
+    await initializeForAuthenticatedUser();
   }
 
   String? get registeredToken => _registration.registeredToken;
@@ -246,13 +375,14 @@ class PushNotificationService with WidgetsBindingObserver {
       final messaging = _messaging;
       final preferences = await SharedPreferences.getInstance();
       session.checkActive();
-      _notificationsEnabled = preferences.getBool(_enabledKey) ?? true;
+      _eventEnabled = preferences.getBool(_enabledKey) ?? true;
+      _socialEnabled = preferences.getBool(_socialKey) ?? false;
       if (!_notificationsEnabled) activeNotifications.value = false;
       if (!_initialMessageRead) {
         final initialMessage = await messaging.getInitialMessage();
         session.checkActive();
         _initialMessageRead = true;
-        if (initialMessage != null) {
+        if (initialMessage != null && _allows(initialMessage)) {
           _initialTarget = _messageTarget(initialMessage);
         }
       }
@@ -260,13 +390,13 @@ class PushNotificationService with WidgetsBindingObserver {
         if (session.isActive) unawaited(_syncToken(token, session: session));
       });
       _foregroundSubscription ??= FirebaseMessaging.onMessage.listen((message) {
-        if (!session.isActive || !_notificationsEnabled) return;
+        if (!session.isActive || !_allows(message)) return;
         final target = _messageTarget(message);
         if (target == null) return;
         final type = message.data['type'];
         final id = type == 'meetup_created'
             ? message.data['meetupId']
-            : message.data['requestId'];
+            : message.data['requestId'] ?? message.messageId;
         final body =
             message.notification?.body ??
             switch (type) {
@@ -280,15 +410,18 @@ class PushNotificationService with WidgetsBindingObserver {
             body,
             target: target,
             deliveryId: id == null ? message.messageId : '$type:$id',
-            title: type == 'meetup_created' ? '集合通知' : '認親通知',
-            canDeliver: () => session.isActive && _notificationsEnabled,
+            title:
+                message.notification?.title ??
+                (type == 'meetup_created' ? '集合通知' : '認親通知'),
+            social: socialNotificationTarget(message.data) != null,
+            canDeliver: () => session.isActive && _allows(message),
             deliveryScope: session,
           ),
         );
       });
       _notificationTapSubscription ??= FirebaseMessaging.onMessageOpenedApp
           .listen((message) {
-            if (session.isActive && _notificationsEnabled) {
+            if (session.isActive && _allows(message)) {
               _openMessageTarget(message);
             }
           });
@@ -347,7 +480,7 @@ class PushNotificationService with WidgetsBindingObserver {
     session.checkActive();
     await preferences.setBool(_enabledKey, true);
     session.checkActive();
-    _notificationsEnabled = true;
+    _eventEnabled = true;
     try {
       final token = await _deviceToken(session: session);
       session.checkActive();
@@ -417,6 +550,7 @@ class PushNotificationService with WidgetsBindingObserver {
     bool required = false,
   }) async {
     session.checkActive();
+    if (_changingPreferences && !required) return;
     if (!_notificationsEnabled && !required) return;
     if (token == null || token.isEmpty) {
       _registration.clear();
@@ -432,7 +566,13 @@ class PushNotificationService with WidgetsBindingObserver {
       return;
     }
     try {
-      await _registration.sync(token, _platformName, session);
+      await _registration.sync(
+        token,
+        _platformName,
+        session,
+        socialEnabled: _socialEnabled,
+        eventEnabled: _eventEnabled,
+      );
       session.checkActive();
       if (!_notificationsEnabled) {
         await _apiClient.deleteWithData(
@@ -476,6 +616,7 @@ class PushNotificationService with WidgetsBindingObserver {
   }
 
   String? _messageTarget(RemoteMessage message) {
-    return currentEventNotificationTarget(message.data);
+    return socialNotificationTarget(message.data) ??
+        currentEventNotificationTarget(message.data);
   }
 }

@@ -89,6 +89,17 @@ class _Messaging implements FirebaseMessaging {
   @override
   Future<NotificationSettings> getNotificationSettings() async => _Settings();
   @override
+  Future<NotificationSettings> requestPermission({
+    bool alert = true,
+    bool announcement = false,
+    bool badge = true,
+    bool carPlay = false,
+    bool criticalAlert = false,
+    bool provisional = false,
+    bool sound = true,
+    bool providesAppNotificationSettings = false,
+  }) async => _Settings();
+  @override
   Future<String?> getToken({
     String? vapidKey,
     String? serviceWorkerScriptPath,
@@ -108,6 +119,7 @@ class _RegistrationApi extends ApiClient {
   _RegistrationApi() : super(baseUrl: 'https://example.invalid/api');
   bool failRegistration = false;
   int registrations = 0;
+  final preferences = <Map<String, dynamic>>[];
   Completer<void>? gate;
 
   @override
@@ -120,6 +132,7 @@ class _RegistrationApi extends ApiClient {
     expectSync(path, '/me/push-tokens');
     session!.checkActive();
     registrations++;
+    preferences.add(Map<String, dynamic>.from(data! as Map));
     await gate?.future;
     if (failRegistration) throw StateError('registration failed');
     return Response(
@@ -172,6 +185,101 @@ Future<void> _finishPhase(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  test(
+    'foreground social delivery obeys its own preference and opens the post',
+    () async {
+      final plugin = _LocalPlugin();
+      final opened = <String>[];
+      final local = LocalNotificationService.forTesting(
+        plugin: plugin,
+        openTarget: opened.add,
+      );
+      await local.showRecognitionRequest(
+        'like',
+        social: true,
+        target: '/feed/42',
+        deliveryId: 'like:1',
+      );
+      expect(plugin.shown, isEmpty);
+      await (await SharedPreferences.getInstance()).setBool(
+        'social_notifications_enabled',
+        true,
+      );
+      await (await SharedPreferences.getInstance()).setBool(
+        'recognition_notifications_enabled',
+        false,
+      );
+      var active = true;
+      await local.showRecognitionRequest(
+        'like',
+        social: true,
+        target: '/feed/42',
+        deliveryId: 'like:1',
+        canDeliver: () => active,
+      );
+      expect(plugin.shown.length, 1);
+      plugin.tap(plugin.shown.single.payload);
+      expect(opened, ['/feed/42']);
+      active = false;
+      plugin.tap(plugin.shown.single.payload);
+      expect(opened.length, 1);
+    },
+  );
+
+  test('notification routing rejects malformed social IDs', () {
+    expect(socialNotificationTarget({'type': 'friend_invite'}), '/friends');
+    expect(socialNotificationTarget({'type': 'friend_accepted'}), '/friends');
+    for (final type in ['like', 'comment', 'reply']) {
+      expect(
+        socialNotificationTarget({'type': type, 'postId': '42'}),
+        '/feed/42',
+      );
+      expect(
+        socialNotificationTarget({'type': type, 'postId': '../profiles/1'}),
+        isNull,
+      );
+    }
+    expect(
+      socialNotificationTarget({'type': 'unknown', 'postId': '42'}),
+      isNull,
+    );
+  });
+
+  test(
+    'registration preserves independent preferences and updates unchanged token',
+    () async {
+      final api = _RegistrationApi();
+      api.setAuthToken('fixture-token');
+      final registration = PushTokenRegistration(api);
+      final session = api.captureSession();
+      for (final flags in [
+        (false, true),
+        (true, true),
+        (true, false),
+        (false, false),
+      ]) {
+        await registration.sync(
+          'device-token',
+          'android',
+          session,
+          socialEnabled: flags.$1,
+          eventEnabled: flags.$2,
+        );
+        expect(api.preferences.last['socialEnabled'], flags.$1);
+        expect(api.preferences.last['eventEnabled'], flags.$2);
+      }
+      expect(api.registrations, 4);
+      await registration.sync(
+        'device-token',
+        'android',
+        session,
+        socialEnabled: false,
+        eventEnabled: false,
+      );
+      expect(api.registrations, 4);
+    },
+  );
 
   test(
     'queued foreground delivery is dropped after account changes during init',
@@ -349,6 +457,57 @@ void main() {
     plugin.tap('/current/old?dayIndex=1');
     expect(opened, isEmpty);
   });
+
+  testWidgets(
+    'real service keeps the other category registered when a switch is disabled',
+    (tester) async {
+      final api = _RegistrationApi()..setAuthToken('fixture-session');
+      final messaging = _Messaging();
+      final push = PushNotificationService.forTesting(
+        apiClient: api,
+        messaging: messaging,
+      );
+      try {
+        await _finishPhase(
+          tester,
+          'initialize categories',
+          push.initializeForAuthenticatedUser(),
+        );
+        await _finishPhase(
+          tester,
+          'enable social',
+          push.setSocialNotificationsEnabled(true),
+        );
+        expect(api.preferences.last['socialEnabled'], true);
+        await _finishPhase(
+          tester,
+          'disable event only',
+          push.setNotificationsEnabled(false),
+        );
+        expect(api.preferences.last['eventEnabled'], false);
+        expect(api.preferences.last['socialEnabled'], true);
+        expect(push.registeredToken, 'device-token');
+        await _finishPhase(
+          tester,
+          'disable social too',
+          push.setSocialNotificationsEnabled(false),
+        );
+        expect(api.preferences.last['eventEnabled'], false);
+        expect(api.preferences.last['socialEnabled'], false);
+        expect(push.activeNotifications.value, false);
+        await _finishPhase(
+          tester,
+          'enable event again',
+          push.setNotificationsEnabled(true),
+        );
+        expect(api.preferences.last['eventEnabled'], true);
+        expect(api.preferences.last['socialEnabled'], false);
+      } finally {
+        await _finishPhase(tester, 'dispose categories', push.dispose());
+        await messaging.refresh.close();
+      }
+    },
+  );
 
   testWidgets(
     'automatic retry publishes active state, failure, disable and dispose',

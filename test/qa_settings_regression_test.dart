@@ -151,20 +151,32 @@ void main() {
       final push = _PushState();
       await open(tester, push: push);
       expect(
-        tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+        tester
+            .widget<SwitchListTile>(
+              find.widgetWithText(SwitchListTile, '現場認親／集合'),
+            )
+            .value,
         false,
       );
       push.activeNotifications.value = true;
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(
-        tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+        tester
+            .widget<SwitchListTile>(
+              find.widgetWithText(SwitchListTile, '現場認親／集合'),
+            )
+            .value,
         true,
       );
-      await tester.tap(find.byType(SwitchListTile));
+      await tester.tap(find.widgetWithText(SwitchListTile, '現場認親／集合'));
       await tester.pumpAndSettle();
       expect(push.changes, [false]);
       expect(
-        tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+        tester
+            .widget<SwitchListTile>(
+              find.widgetWithText(SwitchListTile, '現場認親／集合'),
+            )
+            .value,
         false,
       );
       await tester.pumpWidget(const SizedBox());

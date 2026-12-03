@@ -90,6 +90,18 @@ class LocalNotificationService {
             importance: Importance.high,
           ),
         );
+    await _plugin
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >()
+        ?.createNotificationChannel(
+          const AndroidNotificationChannel(
+            'social_interactions',
+            '社群互動',
+            description: '戳友邀請、同意邀請、留言與按讚',
+            importance: Importance.high,
+          ),
+        );
     final launch = await _plugin.getNotificationAppLaunchDetails();
     if (launch?.didNotificationLaunchApp == true) {
       // A previous process has no live session guard, so its payload is ignored.
@@ -132,6 +144,7 @@ class LocalNotificationService {
     String? target,
     String? deliveryId,
     String title = '有人想認親',
+    bool social = false,
     bool Function()? canDeliver,
     Object? deliveryScope,
   }) async {
@@ -139,7 +152,10 @@ class LocalNotificationService {
     final preferences = await SharedPreferences.getInstance();
     bool allowed() =>
         canDeliver?.call() != false &&
-        preferences.getBool('recognition_notifications_enabled') != false;
+        (social
+            ? preferences.getBool('social_notifications_enabled') == true
+            : preferences.getBool('recognition_notifications_enabled') !=
+                  false);
     if (!allowed()) return;
     await initialize();
     if (!allowed()) return;
@@ -148,7 +164,11 @@ class LocalNotificationService {
         : (_scopedDeliveries[deliveryScope] ??= NotificationDeliveryHistory());
     if (!deliveries.claim(deliveryId)) return;
     final id = ++_nextId;
-    final payload = target != null && target.startsWith('/current/')
+    final payload =
+        target != null &&
+            (target.startsWith('/current/') ||
+                target.startsWith('/feed/') ||
+                target == '/friends')
         ? '$_payloadPrefix:$id'
         : null;
     if (payload != null) {
@@ -162,10 +182,10 @@ class LocalNotificationService {
         title: title,
         body: message,
         payload: payload,
-        notificationDetails: const NotificationDetails(
+        notificationDetails: NotificationDetails(
           android: AndroidNotificationDetails(
-            'recognition_requests',
-            '認親通知',
+            social ? 'social_interactions' : 'recognition_requests',
+            social ? '社群互動' : '現場認親／集合',
             channelDescription: '現場認親請求與回覆通知',
             importance: Importance.high,
             priority: Priority.high,

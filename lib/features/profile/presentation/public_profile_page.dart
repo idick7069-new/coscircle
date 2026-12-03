@@ -1,3 +1,5 @@
+import '../../../shared/widgets/photo_preview.dart';
+import '../../../core/utils/open_web_link.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -270,6 +272,7 @@ class _PublicProfileContent extends ConsumerWidget {
                         _PublicInfoTile(
                           icon: Icons.facebook,
                           label: 'Facebook',
+                          onTap: () => openWebLink(context, value.facebookUrl),
                           value: value.facebookUrl,
                         ),
                       if (value.landmine.isNotEmpty)
@@ -980,17 +983,19 @@ class _PublicInfoTile extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.value,
+    this.onTap,
   });
 
   final IconData icon;
   final String label;
   final String value;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child: CosInfoTile(icon: icon, label: label, value: value),
+      child: CosInfoTile(icon: icon, label: label, value: value, onTap: onTap),
     );
   }
 }
@@ -1059,7 +1064,11 @@ class _PublicOtherPhotoGrid extends StatelessWidget {
             ),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(CosUi.radiusMd),
-              child: Image(
+              child: PhotoPreview(
+                gallery: photoUrls
+                    .map((url) => pickedImageProvider(url)!)
+                    .toList(),
+                initialIndex: index,
                 image: pickedImageProvider(photoUrls[index])!,
                 fit: BoxFit.cover,
                 errorBuilder: (context, error, stackTrace) => Container(

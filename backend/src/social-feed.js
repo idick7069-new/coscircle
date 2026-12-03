@@ -83,7 +83,13 @@ async function notification(db,recipient,postId,kind,actor){
  if(String(recipient)===String(actor))return;
  await db.execute(`INSERT INTO social_notifications(recipient_id,post_id,kind,is_read)VALUES(?,?,?,FALSE) ON DUPLICATE KEY UPDATE is_read=FALSE,updated_at=CURRENT_TIMESTAMP`,[recipient,postId,kind]);
 }
-export function createFeedService(pool){
+export function createFeedService(pool,{notify = async () => {}} = {}){
+ async function deliverSocial(recipientId,actorId,postId,type){
+  if(String(recipientId)===String(actorId))return;
+  try { await getPost(pool,feedId(recipientId),postId); await notify({recipientId,actorId,postId,type}); }
+  catch { /* Delivery must never undo a committed interaction. */ }
+ }
+
  async function list(v,query={}){
   v=feedId(v);const kind=query.kind??'all',scope=query.scope??'all';
   if(!['all','booking','general'].includes(kind)||!['all','following','same-work','circle'].includes(scope))fail(400,'invalid_feed_filter');
@@ -131,15 +137,30 @@ export function createFeedService(pool){
   return {items:rows.slice(0,30),nextCursor:rows.length>30?String(rows[29].id):null};
  }
  async function comment(v,id,body){v=feedId(v);const content=text(body?.body,1000,true),parentId=feedId(body?.parentId,true);
-  return inTransaction(pool,async db=>{const p=await getPost(db,v,id,true);await assertInteraction(db,p.authorId);if(!p.commentsEnabled)fail(409,'feed_comments_closed');let parent;
+  const recipients=[];
+  const result=await inTransaction(pool,async db=>{const p=await getPost(db,v,id,true);await assertInteraction(db,p.authorId);if(!p.commentsEnabled)fail(409,'feed_comments_closed');let parent;
    if(parentId){const [[row]]=await db.execute(`SELECT c.author_id authorId FROM social_comments c JOIN users cu ON cu.id=c.author_id WHERE c.id=? AND c.post_id=? AND c.deleted_at IS NULL AND ${feedUserVisible('cu',v)} FOR UPDATE`,[parentId,id]);if(!row)fail(404,'feed_comment_not_found');parent=row;}
    const [r]=await db.execute('INSERT INTO social_comments(post_id,author_id,parent_id,body)VALUES(?,?,?,?)',[id,v,parentId,content]);
    await notification(db,p.authorId,id,'comment',v);if(parent&&String(parent.authorId)!==p.authorId)await notification(db,parent.authorId,id,'reply',v);
+   recipients.push([p.authorId,'comment']);if(parent&&String(parent.authorId)!==p.authorId)recipients.push([parent.authorId,'reply']);
    return {id:String(r.insertId)};
   });
+  for(const [recipient,type] of recipients)await deliverSocial(recipient,v,id,type);
+  return result;
  }
  async function removeComment(v,id,commentId){v=feedId(v);const p=await getPost(pool,v,id);const [[c]]=await pool.execute('SELECT author_id authorId FROM social_comments WHERE id=? AND post_id=?',[feedId(commentId),id]);if(!c)fail(404,'feed_comment_not_found');if(String(c.authorId)!==v&&p.authorId!==v)fail(403,'feed_owner_required');await pool.execute("UPDATE social_comments SET deleted_at=UTC_TIMESTAMP(),body='' WHERE id=? AND post_id=?",[commentId,id]);}
- async function like(v,id,enabled){v=feedId(v);return inTransaction(pool,async db=>{const p=await getPost(db,v,id,true);await assertInteraction(db,p.authorId);if(enabled){const [r]=await db.execute('INSERT IGNORE INTO social_likes(post_id,user_id)VALUES(?,?)',[id,v]);if(r.affectedRows)await notification(db,p.authorId,id,'like',v);}else await db.execute('DELETE FROM social_likes WHERE post_id=? AND user_id=?',[id,v]);return {liked:enabled};});}
+ async function like(v,id,enabled){
+  v=feedId(v);let recipient;
+  const result=await inTransaction(pool,async db=>{
+   const p=await getPost(db,v,id,true);await assertInteraction(db,p.authorId);
+   if(enabled){const [r]=await db.execute('INSERT IGNORE INTO social_likes(post_id,user_id)VALUES(?,?)',[id,v]);
+    if(r.affectedRows){await notification(db,p.authorId,id,'like',v);recipient=p.authorId;}
+   }else await db.execute('DELETE FROM social_likes WHERE post_id=? AND user_id=?',[id,v]);
+   return {liked:enabled};
+  });
+  if(recipient)await deliverSocial(recipient,v,id,'like');
+  return result;
+ }
  async function notifications(v){v=feedId(v);const [rows]=await pool.execute(`SELECT CAST(n.id AS CHAR) id,CAST(n.post_id AS CHAR) postId,n.kind,n.is_read isRead,DATE_FORMAT(n.updated_at,'%Y-%m-%dT%H:%i:%sZ') updatedAt FROM social_notifications n JOIN social_posts p ON p.id=n.post_id JOIN users a ON a.id=p.author_id WHERE n.recipient_id=? AND ${feedVisible(v)}
  AND ((n.kind='like' AND EXISTS(SELECT 1 FROM social_likes l JOIN users actor ON actor.id=l.user_id WHERE l.post_id=p.id AND l.user_id<>${v} AND ${feedUserVisible('actor',v)}))
  OR (n.kind='comment' AND EXISTS(SELECT 1 FROM social_comments c JOIN users actor ON actor.id=c.author_id WHERE c.post_id=p.id AND c.author_id<>${v} AND c.deleted_at IS NULL AND ${feedUserVisible('actor',v)}))

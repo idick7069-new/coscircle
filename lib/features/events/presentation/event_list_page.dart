@@ -1,3 +1,4 @@
+import '../../../shared/widgets/photo_preview.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -109,9 +110,9 @@ class _EventListPageState extends ConsumerState<EventListPage> {
                 const SliverToBoxAdapter(child: _EmptyEventResult())
               else
                 SliverList.builder(
-                  itemCount: filtered.length,
+                  itemCount: filtered.length - 1,
                   itemBuilder: (context, index) {
-                    final item = filtered[index];
+                    final item = filtered[index + 1];
                     final event = item.event;
                     final status = item.status(DateTime.now());
                     return Padding(
@@ -726,7 +727,7 @@ class _EventSpotlightCard extends StatelessWidget {
                             animate: false,
                           ),
                         )
-                      : Image(
+                      : PhotoPreview(
                           image: imageProvider,
                           fit: BoxFit.cover,
                           loadingBuilder: (context, child, progress) =>
