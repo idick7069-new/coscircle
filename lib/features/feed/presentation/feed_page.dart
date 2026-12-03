@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import '../../../core/models/feed_post.dart';
 import '../../../core/repositories/feed_repository.dart';
 import '../../../core/repositories/profile_repository.dart';
+import '../../../core/repositories/social_repository.dart';
 import '../../../core/utils/error_message.dart';
 import '../../../core/utils/picked_image_provider.dart';
 import '../../../shared/widgets/cos_ui.dart';
@@ -85,6 +86,7 @@ class _FeedWallState extends ConsumerState<_FeedWall> {
   bool _loading = true, _paging = false;
   Object? _error;
   bool _retryMore = false;
+  bool? _hasCircles;
   int _generation = 0;
   Timer? _timer;
   @override
@@ -145,8 +147,15 @@ class _FeedWallState extends ConsumerState<_FeedWall> {
             before: more ? _next : null,
           );
       if (!mounted || run != _generation) return;
+      final hasCircles = !more && _scope == 'circle' && result.items.isEmpty
+          ? (await ref.read(socialRepositoryProvider).fetchCircles()).isNotEmpty
+          : null;
+      if (!mounted || run != _generation) return;
       setState(() {
-        if (!more) _posts.clear();
+        if (!more) {
+          _posts.clear();
+          _hasCircles = hasCircles;
+        }
         final ids = _posts.map((p) => p.id).toSet();
         _posts.addAll(result.items.where((p) => !ids.contains(p.id)));
         _next = result.nextCursor;
@@ -289,11 +298,16 @@ class _FeedWallState extends ConsumerState<_FeedWall> {
                     DropdownMenuItem(value: 'all', child: Text('看看大家')),
                     DropdownMenuItem(value: 'following', child: Text('關注與戳友')),
                     DropdownMenuItem(value: 'same-work', child: Text('與我同坑')),
-                    DropdownMenuItem(value: 'circles', child: Text('小圈圈')),
+                    DropdownMenuItem(value: 'circle', child: Text('小圈圈')),
                   ],
                   onChanged: (v) {
                     if (v != null) {
-                      setState(() => _scope = v);
+                      setState(() {
+                        _scope = v;
+                        _posts.clear();
+                        _next = null;
+                        _hasCircles = null;
+                      });
                       _load();
                     }
                   },
@@ -343,17 +357,45 @@ class _FeedWallState extends ConsumerState<_FeedWall> {
                           );
                         }
                         if (_posts.isEmpty) {
-                          return const Padding(
-                            padding: EdgeInsets.symmetric(vertical: 48),
+                          final circleScope = _scope == 'circle';
+                          final noCircles = circleScope && _hasCircles == false;
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 48),
                             child: Column(
                               children: [
-                                Icon(Icons.forum_outlined, size: 48),
-                                SizedBox(height: 12),
-                                Text('這裡還沒有動態'),
+                                Icon(
+                                  noCircles
+                                      ? Icons.groups_outlined
+                                      : Icons.forum_outlined,
+                                  size: 48,
+                                ),
+                                const SizedBox(height: 12),
                                 Text(
-                                  '分享下一場預定，讓同坑夥伴找到你。',
+                                  noCircles
+                                      ? '你還沒有加入小圈圈'
+                                      : circleScope
+                                      ? '小圈圈還沒有符合篩選的動態'
+                                      : '這裡還沒有動態',
+                                ),
+                                Text(
+                                  noCircles
+                                      ? '建立或加入小圈圈，看看圈內夥伴的分享。'
+                                      : circleScope
+                                      ? '圈內夥伴的可見貼文會顯示在這裡，也可以試試切換貼文類型。'
+                                      : '分享下一場預定，讓同坑夥伴找到你。',
                                   textAlign: TextAlign.center,
                                 ),
+                                if (noCircles) ...[
+                                  const SizedBox(height: 16),
+                                  FilledButton.icon(
+                                    onPressed: () async {
+                                      await context.push('/circles');
+                                      if (mounted) _load();
+                                    },
+                                    icon: const Icon(Icons.groups_outlined),
+                                    label: const Text('前往小圈圈'),
+                                  ),
+                                ],
                               ],
                             ),
                           );

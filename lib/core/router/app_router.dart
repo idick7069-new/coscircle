@@ -57,6 +57,15 @@ final appRouter = GoRouter(
   },
   routes: [
     GoRoute(
+      path: '/circles',
+      builder: (context, state) => LegalAcceptanceGate(
+        child: Scaffold(
+          appBar: AppBar(title: const Text('小圈圈')),
+          body: const SafeArea(child: SocialPage()),
+        ),
+      ),
+    ),
+    GoRoute(
       path: '/friends',
       builder: (context, state) => LegalAcceptanceGate(
         child: Scaffold(

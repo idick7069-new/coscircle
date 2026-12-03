@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+import 'package:coscircle/core/models/circle.dart';
+import 'package:coscircle/core/repositories/social_repository.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:coscircle/core/api/api_client.dart';
@@ -54,7 +57,133 @@ class FixtureFeed extends FeedRepository {
   }
 }
 
+class EmptyFeed extends FixtureFeed {
+  @override
+  Future<FeedResult> list({
+    String kind = 'all',
+    String scope = 'all',
+    String? eventId,
+    String? before,
+  }) async {
+    requestedScope = scope;
+    return FeedResult.fromJson({'items': [], 'nextCursor': null});
+  }
+}
+
+class CircleFixture extends SocialRepository {
+  CircleFixture(this.joined)
+    : super(apiClient: ApiClient(baseUrl: 'https://example.invalid/api'));
+  bool joined;
+  bool fail = false;
+  @override
+  Future<List<CircleGroup>> fetchCircles() async {
+    if (fail) throw Exception('測試圈圈查詢失敗');
+    return joined
+        ? [
+            const CircleGroup(
+              id: '1',
+              name: '測試圈圈',
+              inviteCode: 'test',
+              inviteUrl: '',
+              memberCount: 1,
+              isOwner: false,
+            ),
+          ]
+        : [];
+  }
+}
+
 void main() {
+  for (final joined in [false, true]) {
+    testWidgets('circle empty state distinguishes membership: $joined', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(320, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final feed = EmptyFeed();
+      final circles = CircleFixture(joined);
+      final router = GoRouter(
+        routes: [
+          GoRoute(
+            path: '/',
+            builder: (_, _) => const Scaffold(body: FeedPage()),
+          ),
+          GoRoute(
+            path: '/circles',
+            builder: (context, _) => Scaffold(
+              body: TextButton(
+                onPressed: () {
+                  circles.joined = true;
+                  context.pop();
+                },
+                child: const Text('加入並返回'),
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(router.dispose);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            feedRepositoryProvider.overrideWithValue(feed),
+            socialRepositoryProvider.overrideWithValue(circles),
+          ],
+          child: MaterialApp.router(routerConfig: router),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('這裡還沒有動態'), findsOneWidget);
+      await tester.tap(find.text('看看大家'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('小圈圈').last);
+      await tester.pumpAndSettle();
+      expect(feed.requestedScope, 'circle');
+      if (joined) {
+        expect(find.text('小圈圈還沒有符合篩選的動態'), findsOneWidget);
+        expect(find.text('前往小圈圈'), findsNothing);
+      } else {
+        expect(find.text('你還沒有加入小圈圈'), findsOneWidget);
+        await tester.tap(find.text('前往小圈圈'));
+        await tester.pumpAndSettle();
+        expect(find.text('加入並返回'), findsOneWidget);
+        await tester.tap(find.text('加入並返回'));
+        await tester.pumpAndSettle();
+        expect(find.text('小圈圈還沒有符合篩選的動態'), findsOneWidget);
+        expect(find.text('你還沒有加入小圈圈'), findsNothing);
+      }
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+  testWidgets('circle lookup failure shows retry instead of no membership', (
+    tester,
+  ) async {
+    final circles = CircleFixture(false)..fail = true;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          feedRepositoryProvider.overrideWithValue(EmptyFeed()),
+          socialRepositoryProvider.overrideWithValue(circles),
+        ],
+        child: const MaterialApp(home: Scaffold(body: FeedPage())),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('看看大家'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('小圈圈').last);
+    await tester.pumpAndSettle();
+    expect(find.text('重試'), findsOneWidget);
+    expect(find.text('你還沒有加入小圈圈'), findsNothing);
+    circles.fail = false;
+    await tester.tap(find.text('重試'));
+    await tester.pumpAndSettle();
+    expect(find.text('你還沒有加入小圈圈'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
   test(
     'feed model preserves cancellation, circle scope and canonical edit fields',
     () {

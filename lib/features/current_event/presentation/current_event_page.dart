@@ -21,6 +21,7 @@ import '../../../core/models/venue_location.dart';
 import '../../../core/repositories/venue_location_repository.dart';
 import 'widgets/location_distance_confirmation.dart';
 import 'meetup_form_values.dart';
+import 'local_map_location.dart';
 import '../../../core/models/event_day_item.dart';
 import '../../../core/models/meetup_point.dart';
 import '../../../core/models/recognition_request.dart';
@@ -135,7 +136,9 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
   LocationFilter _filter = LocationFilter.all;
   bool _isSharing = false;
   bool _preparingMeetup = false;
-  bool _myLocationEnabled = false;
+  late final LocalMapLocation _localLocation;
+  bool _askedLocalPermission = false;
+  bool _centeredOnLocalPosition = false;
   bool _hasConfirmedLocationSharing = false;
   final LatLng _initialPosition = _defaultPosition;
   LatLng? _draftMeetupPosition;
@@ -152,12 +155,83 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _localLocation = LocalMapLocation(ref.read(localLocationSourceProvider));
+    _localLocation.addListener(_onLocalLocationChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _syncLocalLocation();
+    });
     _updateRefreshTimer();
+  }
+
+  void _syncLocalLocation() {
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (!widget.isVisible ||
+        (state != null && state != AppLifecycleState.resumed)) {
+      _localLocation.stop();
+      if (mounted) setState(() {});
+      return;
+    }
+    final prompt = !_askedLocalPermission;
+    _askedLocalPermission = true;
+    unawaited(_localLocation.start(requestPermission: prompt));
+  }
+
+  void _onLocalLocationChanged() {
+    if (!mounted) return;
+    setState(() {});
+    final position = _localLocation.position;
+    if (position != null &&
+        !_centeredOnLocalPosition &&
+        _mapController != null) {
+      _centeredOnLocalPosition = true;
+      unawaited(
+        _mapController!.animateCamera(
+          CameraUpdate.newLatLngZoom(
+            LatLng(position.latitude, position.longitude),
+            17,
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _showMyLocalPosition() async {
+    _localLocation.stop();
+    _centeredOnLocalPosition = false;
+    await _localLocation.start();
+    if (!mounted || !widget.isVisible) return;
+    final issue = _localLocation.issue;
+    if (issue == null) return;
+    final message = switch (issue) {
+      LocalLocationIssue.serviceDisabled => '請開啟手機定位服務；位置只會顯示給自己。',
+      LocalLocationIssue.denied => '尚未允許定位，仍可瀏覽地圖；不會分享你的位置。',
+      LocalLocationIssue.deniedForever =>
+        kIsWeb ? '請在瀏覽器的網站設定允許定位；位置只會顯示給自己。' : '請到系統設定允許定位；位置只會顯示給自己。',
+      LocalLocationIssue.unavailable => '目前無法取得定位，請稍後再試。',
+    };
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        action: !kIsWeb && issue == LocalLocationIssue.deniedForever
+            ? SnackBarAction(
+                label: '開啟設定',
+                onPressed: Geolocator.openAppSettings,
+              )
+            : !kIsWeb && issue == LocalLocationIssue.serviceDisabled
+            ? SnackBarAction(
+                label: '開啟定位',
+                onPressed: Geolocator.openLocationSettings,
+              )
+            : null,
+      ),
+    );
   }
 
   @override
   void dispose() {
     _refreshTimer?.cancel();
+    _localLocation.removeListener(_onLocalLocationChanged);
+    _localLocation.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -165,7 +239,10 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
   @override
   void didUpdateWidget(covariant CurrentEventPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.isVisible != widget.isVisible) _updateRefreshTimer();
+    if (oldWidget.isVisible != widget.isVisible) {
+      _updateRefreshTimer();
+      _syncLocalLocation();
+    }
     if (oldWidget.eventId != widget.eventId ||
         oldWidget.dayIndex != widget.dayIndex) {
       _selectedTarget = null;
@@ -187,6 +264,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _syncLocalLocation();
     if (state == AppLifecycleState.resumed) {
       _updateRefreshTimer();
       if (widget.isVisible) _refreshCurrentEventData();
@@ -268,17 +346,37 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                       ? AppTheme.pixelMapStyle
                       : null,
                   initialCameraPosition: CameraPosition(
-                    target: _initialPosition,
-                    zoom: 15,
+                    target: _localLocation.position == null
+                        ? _initialPosition
+                        : LatLng(
+                            _localLocation.position!.latitude,
+                            _localLocation.position!.longitude,
+                          ),
+                    zoom: _localLocation.position == null ? 15 : 17,
                   ),
                   onMapCreated: (controller) {
                     _mapController = controller;
-                    controller.moveCamera(
-                      CameraUpdate.newLatLng(_initialPosition),
-                    );
+                    _centeredOnLocalPosition = false;
+                    _onLocalLocationChanged();
                   },
-                  myLocationButtonEnabled: true,
-                  myLocationEnabled: _myLocationEnabled,
+                  myLocationButtonEnabled: false,
+                  myLocationEnabled:
+                      !kIsWeb && widget.isVisible && _localLocation.enabled,
+                  circles: {
+                    if (widget.isVisible && _localLocation.position != null)
+                      Circle(
+                        circleId: const CircleId('local-device-position'),
+                        center: LatLng(
+                          _localLocation.position!.latitude,
+                          _localLocation.position!.longitude,
+                        ),
+                        radius: 5,
+                        fillColor: Colors.blue,
+                        strokeColor: Colors.white,
+                        strokeWidth: 2,
+                        zIndex: 1000,
+                      ),
+                  },
                   onLongPress: (position) {
                     setState(() => _draftMeetupPosition = position);
                     ScaffoldMessenger.of(
@@ -305,6 +403,8 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                     onTargetChanged: _selectCurrentTarget,
                     onFilterChanged: (value) => setState(() => _filter = value),
                     onRefresh: _refreshCurrentEventData,
+                    localLocationEnabled: _localLocation.enabled,
+                    onMyLocation: _showMyLocalPosition,
                   ),
                 ),
                 if (noticeRecognition != null)
@@ -1064,9 +1164,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
       ).showSnackBar(const SnackBar(content: Text('今天已無可用的集合時間，請明天再建立集合點')));
       return;
     }
-    final descriptionController = TextEditingController(
-      text: meetup?.description ?? '',
-    );
+    var description = meetup?.description ?? '';
     final initialCircleId = meetup?.circleId;
     var selectedCircleId =
         initialCircleId != null &&
@@ -1089,7 +1187,10 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
             Future<void> useCurrentLocation() async {
               try {
                 final position = await _currentPosition();
-                if (!context.mounted) return;
+                if (!context.mounted ||
+                    ModalRoute.of(context)?.isCurrent != true) {
+                  return;
+                }
                 setSheetState(() {
                   selectedPosition = LatLng(
                     position.latitude,
@@ -1100,7 +1201,10 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                   CameraUpdate.newLatLngZoom(selectedPosition, 17),
                 );
               } catch (error) {
-                if (!context.mounted) return;
+                if (!context.mounted ||
+                    ModalRoute.of(context)?.isCurrent != true) {
+                  return;
+                }
                 ScaffoldMessenger.of(
                   context,
                 ).showSnackBar(SnackBar(content: Text('定位失敗：$error')));
@@ -1130,7 +1234,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                         circleId: selectedCircleId,
                         latitude: selectedPosition.latitude,
                         longitude: selectedPosition.longitude,
-                        description: descriptionController.text.trim(),
+                        description: description.trim(),
                         meetAt: meetAt,
                       );
                 } else {
@@ -1142,26 +1246,35 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                         circleId: selectedCircleId,
                         latitude: selectedPosition.latitude,
                         longitude: selectedPosition.longitude,
-                        description: descriptionController.text.trim(),
+                        description: description.trim(),
                         meetAt: meetAt,
                       );
                 }
+                if (!mounted) return;
                 ref.invalidate(meetupPointsProvider(eventId));
-                if (mounted) {
+                if (_snapshotScope == scope) {
                   setState(() => _draftMeetupPosition = null);
                 }
-                if (!context.mounted) return;
+                if (!context.mounted ||
+                    ModalRoute.of(context)?.isCurrent != true) {
+                  return;
+                }
+                final messenger = ScaffoldMessenger.of(context);
                 Navigator.of(context).pop();
-                ScaffoldMessenger.of(context).showSnackBar(
+                messenger.showSnackBar(
                   SnackBar(content: Text(meetup == null ? '已建立集合點' : '已更新集合點')),
                 );
               } catch (error) {
-                if (!context.mounted) return;
+                if (!context.mounted ||
+                    ModalRoute.of(context)?.isCurrent != true) {
+                  return;
+                }
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(content: Text('儲存集合失敗：${userFacingError(error)}')),
                 );
               } finally {
-                if (context.mounted) {
+                if (context.mounted &&
+                    ModalRoute.of(context)?.isCurrent == true) {
                   setSheetState(() => isSaving = false);
                 }
               }
@@ -1255,8 +1368,9 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                                   setSheetState(() => selectedCircleId = value),
                             ),
                             const SizedBox(height: 12),
-                            TextField(
-                              controller: descriptionController,
+                            TextFormField(
+                              initialValue: meetup?.description ?? '',
+                              onChanged: (value) => description = value,
                               decoration: const InputDecoration(
                                 labelText: '集合點描述',
                                 hintText: '例如：大門口左邊樹下',
@@ -1342,7 +1456,11 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                                     taipeiDateTime(meetAt),
                                   ),
                                 );
-                                if (picked == null || !context.mounted) return;
+                                if (picked == null ||
+                                    !context.mounted ||
+                                    ModalRoute.of(context)?.isCurrent != true) {
+                                  return;
+                                }
                                 final base = taipeiDateTime(meetAt);
                                 final chosen = DateTime.utc(
                                   base.year,
@@ -1416,7 +1534,6 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
         );
       },
     );
-    descriptionController.dispose();
   }
 
   Future<void> _shareLocation(String eventId, int dayIndex) async {
@@ -1440,7 +1557,6 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
           );
       if (!mounted) return;
       ref.invalidate(sharedLocationsProvider(eventId));
-      setState(() => _myLocationEnabled = true);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('已分享位置，${settings.expiresInMinutes} 分鐘後自動停止')),
       );
@@ -1724,14 +1840,15 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
   }
 
   Future<Position> _currentPosition() async {
-    final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+    final source = ref.read(localLocationSourceProvider);
+    final serviceEnabled = await source.serviceEnabled();
     if (!serviceEnabled) {
       throw Exception('請先開啟手機定位服務');
     }
 
-    var permission = await Geolocator.checkPermission();
+    var permission = await source.permission();
     if (permission == LocationPermission.denied) {
-      permission = await Geolocator.requestPermission();
+      permission = await source.requestPermission();
     }
 
     if (permission == LocationPermission.denied) {
@@ -1742,12 +1859,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
       throw Exception('定位權限已被永久拒絕，請到系統設定開啟 CosCircle 的定位權限');
     }
 
-    return Geolocator.getCurrentPosition(
-      locationSettings: const LocationSettings(
-        accuracy: LocationAccuracy.high,
-        timeLimit: Duration(seconds: 12),
-      ),
-    );
+    return source.current();
   }
 
   void _showLocationSheet(SharedLocation location, String eventId) {
@@ -2428,6 +2540,8 @@ class _EventMapHeader extends StatelessWidget {
     required this.onTargetChanged,
     required this.onFilterChanged,
     required this.onRefresh,
+    required this.localLocationEnabled,
+    required this.onMyLocation,
   });
 
   final CosEvent? event;
@@ -2440,6 +2554,8 @@ class _EventMapHeader extends StatelessWidget {
   final ValueChanged<CurrentEventTarget> onTargetChanged;
   final ValueChanged<LocationFilter> onFilterChanged;
   final VoidCallback? onRefresh;
+  final bool localLocationEnabled;
+  final VoidCallback onMyLocation;
 
   @override
   Widget build(BuildContext context) {
@@ -2481,10 +2597,18 @@ class _EventMapHeader extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
               child: Row(
                 children: [
-                  CosIconBubble(
-                    icon: Icons.location_on_rounded,
+                  IconButton(
+                    tooltip: localLocationEnabled
+                        ? '我的即時位置（僅自己可見）'
+                        : '開啟我的定位（僅自己可見）',
+                    onPressed: onMyLocation,
+                    icon: Icon(
+                      localLocationEnabled
+                          ? Icons.my_location
+                          : Icons.location_disabled,
+                    ),
                     color: scheme.secondary,
-                    size: 36,
+                    visualDensity: VisualDensity.compact,
                   ),
                   const SizedBox(width: 8),
                   Expanded(
