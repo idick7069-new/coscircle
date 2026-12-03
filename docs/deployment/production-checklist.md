@@ -186,3 +186,8 @@ Manual smoke checklist:
 ## 動態牆與作品庫（2026-11-24）
 
 新版本需先備份 DB，套用 `migrate_social_feed.sql`、`migrate_work_aliases.sql`，再部署後端與配套 Web。使用 `install-social-feed-on-vm.sh` 執行候選／正式 QA 並保留原 release。作品匯入僅新增／重用，不合併舊 ID；`seed-work-catalog.mjs --apply` 必須有受限完整 DB 備份。詳細實作與驗證見 [動態牆規格](../features/social-feed.md)。
+
+
+## Database readiness and off-peak maintenance (2026-12-03)
+
+`/api/health` must return HTTP 200 with `ok=true` and `database="ok"`; HTTP 503 means database connectivity or its bounded probe failed. This is no longer a process-only liveness check. Daily package checks run at 03:30 and installation at 04:00 Asia/Taipei, with at most five minutes of randomized delay and one minute accuracy. Security updates remain enabled; missed schedules do not catch up during daytime. See [deployment and rollback details](database-health-maintenance-2026-12-03.md).

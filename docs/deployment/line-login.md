@@ -2,7 +2,7 @@
 
 ## 目前狀態
 
-程式已新增 Web OAuth 與 Android 動態 Channel ID。新 Channel `2012627208` 與 secret 已透過安全工具設定至正式 GCP；2026-11-16 已確認 Web／Android 登入開關啟用、Web 授權導向正確。尚未完成真實 LINE 授權驗證。
+程式已新增 Web OAuth 與 Android 動態 Channel ID。新 Channel `2012627208` 與 secret 已透過安全工具設定至正式 GCP；2026-11-16 已確認登入開關與授權導向；2026-12-03 已完成 Web 真實 LINE 登入，Android 實機登入仍待驗證（見文末）。
 
 原設定 `2011925571` 只代表歷史設定值，未確認可管理或有效。2026-11-15 正式 DB 的 LINE identity 數為 0。切換設定工具會重新檢查此數量，若已有 LINE 身份且要換 Channel，會停止，避免造成帳號無法登入。
 
@@ -105,3 +105,19 @@ LINE 已綁定其他帳號、原帳號已綁另一 LINE、密碼錯誤或帳號�
 新 Channel `2012627208` 已設定完成。正式 `/api/auth/line/config` 回傳 `enabled=true`、`webEnabled=true`；同源 Web start 回傳 200，授權網址的 client_id、callback、scope 與 PKCE S256 均正確。secret 未輸出。仍需本人完成真實登入驗證。
 
 解綁功能與 Android `1.0.0+3` 的發布紀錄：[LINE 解綁正式部署](line-unlink-2026-11-16.md)。
+
+
+## 2026-12-03 真實登入檢查
+
+- 正式 config：enabled／webEnabled 均為 true，Channel `2012627208`。正式三個 LINE auth／identity 模組校驗值與本機來源一致。
+- LINE Console：Channel 為 Published，Web callback 與 iOS bundle ID 正確；Android Package names 實際為空白，開啟編輯亦確認無值。當時尚未補登記；後續依使用者明確授權完成設定（見下段）。Package signatures／Android scheme 為選填，不將其空白視為同一故障。
+- 真實瀏覽器曾在 LINE 的 `/oauth2/v2.1/authorize/consent` 顯示 `alert 400 Bad Request`，當時尚未進入 CosCircle callback。重新從正式 Web 的 LINE 按鈕建立新流程後，已成功回到 `/app/#/onboarding?next=/`，顯示首次使用引導。
+- DB 僅查匿名彙總：LINE 身份由四筆變為五筆，新近建立的 LINE 身份有有效 CosCircle session，該次一次性暫存已領取。未讀取或記錄原始登入 token、授權碼與 LINE 個人資料。
+- 此為該 LINE 的首次帳號建立，不能稱為已綁定原有 Email 帳號；保留正常新帳號及未完成建檔狀態，未修改使用者檔案或自動合併帳號。
+- 400 的確切原因仍未確認；僅能證明其發生於 LINE 端且全新流程可成功，不宣稱已修復程式 bug。
+- 聚焦測試：Node 登入／綁定／解綁／auth 回歸四十項通過，Flutter LINE 登入與解綁十四項通過。真實 Android／iOS 授權仍不得標成已驗證。
+
+
+### Android 套件名稱補登記
+
+2026-12-03 依使用者明確指示，在 Channel `2012627208` → LINE Login → Android → Package names 儲存 `com.hikakineame.coscircle`。送出 Update 後欄位恢復唯讀顯示該套件名稱，確認已儲存。只更新此欄位，未修改 Channel secret、Web callback、iOS Bundle ID 或套件簽章設定。此為 LINE 後台設定，不涉及 GCP 部署或重建 App；Android 實機授權登入仍待另行驗證。

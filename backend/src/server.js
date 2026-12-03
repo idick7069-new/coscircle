@@ -1,3 +1,4 @@
+import {createHealthHandler} from './health.js';
 import {createSocialPush, pushPreferences} from './social-push.js';
 import {circleInviteUrl} from './circle-invite-link.js';
 import { readVenueLocation, tryBackfillVenueLocations } from './venue-geocoding.js';
@@ -147,7 +148,7 @@ function isValidSyncIngestToken(req) {
   );
 }
 
-app.get('/api/health', (_req, res) => res.json({ ok: true, name: 'CosCircle API' }));
+app.get('/api/health', createHealthHandler());
 
 app.post('/api/source-ingest/doujin-html', async (req, res, next) => {
   try {

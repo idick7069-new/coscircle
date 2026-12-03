@@ -1,12 +1,18 @@
 import mysql from 'mysql2/promise';
 
-export function createPool(driver = mysql) {
-  const pool = driver.createPool({
+export function databaseConnectionOptions() {
+  return {
     host: process.env.MYSQL_HOST ?? '127.0.0.1',
     port: Number(process.env.MYSQL_PORT ?? 3306),
     user: process.env.MYSQL_USER ?? 'coscircle',
     password: process.env.MYSQL_PASSWORD ?? 'coscircle',
     database: process.env.MYSQL_DATABASE ?? 'coscircle',
+  };
+}
+
+export function createPool(driver = mysql) {
+  const pool = driver.createPool({
+    ...databaseConnectionOptions(),
     waitForConnections: true,
     connectionLimit: 10,
     timezone: 'Z',
