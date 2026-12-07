@@ -48,6 +48,32 @@ class FakeLocalSource implements LocalLocationSource {
 }
 
 void main() {
+  test('sharing rejects permission revoked while waiting for a fix', () async {
+    final source = FakeLocalSource();
+    final result = currentSharingPosition(source);
+    final failed = expectLater(result, throwsException);
+    await Future<void>.delayed(Duration.zero);
+    source.allowed = LocationPermission.denied;
+    source.initial.complete(fix(25));
+    await failed;
+    expect(source.prompts, 0);
+  });
+  test('sharing rejects invalid coordinates even with permission', () async {
+    final source = FakeLocalSource()..initial.complete(fix(double.nan));
+    await expectLater(currentSharingPosition(source), throwsException);
+  });
+  test(
+    'final access check never prompts or accepts undetermined permission',
+    () async {
+      final source = FakeLocalSource()
+        ..allowed = LocationPermission.unableToDetermine;
+      await expectLater(ensureLocationAccess(source), throwsException);
+      expect(source.prompts, 0);
+      source.allowed = LocationPermission.whileInUse;
+      source.service = false;
+      await expectLater(ensureLocationAccess(source), throwsException);
+    },
+  );
   test(
     'local fixes update without a sharing service and old initial fix cannot rewind stream',
     () async {

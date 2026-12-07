@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
+import {stat} from 'node:fs/promises';
 import {canonicalMediaUrl,currentAudience} from './release-security.js';
+import {createMediaVariants,mediaWidths} from './media-variants.js';
 const filename=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(jpg|png|webp)$/;
 const origin='https://coscircle.app';
 export function mediaName(value) {
@@ -18,6 +20,7 @@ export function mayReadMedia({viewer,owner,publicReference,bookingReference,circ
 export function createPrivateMedia(pool,{key=process.env.MEDIA_SIGNING_KEY,uploadDir,canReadFeedMedia=async()=>({referenced:false,allowed:false}),now=()=>Date.now()}={}) {
   if (typeof key!=='string'||Buffer.from(key,'base64').length!==32) throw Error('media_signing_key_required');
   const secret=Buffer.from(key,'base64');
+  const variant=createMediaVariants(uploadDir);
   const sign=(name,expires,user)=>crypto.createHmac('sha256',secret).update([name,expires,user?.id??0,user?.session_token??'public'].join('\n')).digest('hex');
   async function viewer(id) {
     if (!id) return null;
@@ -74,12 +77,22 @@ export function createPrivateMedia(pool,{key=process.env.MEDIA_SIGNING_KEY,uploa
   async function download(req,res) {
     res.set({'Cache-Control':'private, no-store, max-age=0','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'});
     const name=req.params.file;
+    const width=req.query.w===undefined?0:Number(req.query.w);
+    if(req.query.w!==undefined&&(!mediaWidths.includes(width)||String(width)!==req.query.w))return res.sendStatus(404);
     const expires=Number(req.query.e),id=String(req.query.v??''),signature=String(req.query.s??'');
     if(!filename.test(name)||!Number.isSafeInteger(expires)||expires<Math.floor(now()/1000)||expires>Math.floor(now()/1000)+300||!/^\d+$/.test(id)||! /^[a-f0-9]{64}$/.test(signature))return res.sendStatus(404);
     try {
       const user=await viewer(id==='0'?null:id);if(id!=='0'&&!user)return res.sendStatus(404);
       if(!crypto.timingSafeEqual(Buffer.from(signature),Buffer.from(sign(name,expires,user)))||!await allowed(name,user))return res.sendStatus(404);
-      res.sendFile(path.join(uploadDir,name),{cacheControl:false,dotfiles:'deny'},error=>{if(error&&!res.headersSent)res.sendStatus(404);});
+      let file=path.join(uploadDir,name);
+      // Every variant and conditional request passes the same current ACL checks above.
+      if(width)try{file=await variant(name,width);}catch{/* Unsupported images retain the original download path. */}
+      const info=await stat(file);
+      const tag='"'+crypto.createHash('sha256').update([name,path.basename(file),info.size,info.mtimeMs].join('\n')).digest('hex')+'"';
+      res.set({'ETag':tag});
+      const matches=req.get?.('if-none-match')?.split(',').some(value=>value.trim().replace(/^W\//,'')===tag||value.trim()==='*');
+      if(matches)return res.status(304).end();
+      res.sendFile(file,{cacheControl:false,dotfiles:'allow'},error=>{if(error&&!res.headersSent)res.sendStatus(404);});
     }catch{return res.sendStatus(404);}
   }
   async function renew(req,res) {

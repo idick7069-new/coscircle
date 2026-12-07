@@ -1649,6 +1649,7 @@ class _DayColumn extends StatelessWidget {
                                 ? MemoryImage(photoBytes!)
                                 : pickedImageProvider(
                                     participant!.outfitImageUrl,
+                                    original: true,
                                   )!,
                             fit: BoxFit.cover,
                             width: constraints.maxWidth * 1.18,

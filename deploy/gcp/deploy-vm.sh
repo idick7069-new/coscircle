@@ -83,6 +83,8 @@ flutter build web \
 mkdir -p "${TMP_DIR}/web/admin"
 rsync -a build/web/ "${TMP_DIR}/web/admin/"
 
+python3 deploy/gcp/precompress-public.py "${TMP_DIR}/web"
+
 sed \
   -e "s/__WEB_SERVER_NAME__/${WEB_SERVER_NAME}/g" \
   -e "s/__ADMIN_SERVER_NAME__/${ADMIN_SERVER_NAME}/g" \

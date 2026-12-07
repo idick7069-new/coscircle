@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/auth_state.dart';
 import '../services/token_store.dart';
+import '../utils/media_byte_cache.dart';
 import 'cookie_transport_stub.dart'
     if (dart.library.html) 'cookie_transport_web.dart';
 import 'package:flutter/painting.dart';
@@ -228,6 +229,7 @@ class ApiClient {
   }
 
   void cancelSessionOperations() {
+    mediaByteCache.clear();
     _sessionVersion += 1;
     for (final session in _sessions.toList()) {
       session.cancel();

@@ -43,6 +43,39 @@ class DeviceLocationSource implements LocalLocationSource {
 
 enum LocalLocationIssue { serviceDisabled, denied, deniedForever, unavailable }
 
+Future<void> ensureLocationAccess(
+  LocalLocationSource source, {
+  bool requestPermission = false,
+}) async {
+  if (!await source.serviceEnabled()) {
+    throw Exception('請先開啟手機定位服務');
+  }
+  var permission = await source.permission();
+  if (permission == LocationPermission.denied && requestPermission) {
+    permission = await source.requestPermission();
+  }
+  if (permission == LocationPermission.deniedForever) {
+    throw Exception('定位權限已被永久拒絕，請到系統設定開啟 CosCircle 的定位權限');
+  }
+  if (permission != LocationPermission.whileInUse &&
+      permission != LocationPermission.always) {
+    throw Exception('需要允許定位權限才能分享位置');
+  }
+}
+
+Future<Position> currentSharingPosition(LocalLocationSource source) async {
+  await ensureLocationAccess(source, requestPermission: true);
+  final position = await source.current();
+  await ensureLocationAccess(source);
+  if (!position.latitude.isFinite ||
+      !position.longitude.isFinite ||
+      position.latitude.abs() > 90 ||
+      position.longitude.abs() > 180) {
+    throw Exception('目前無法取得有效定位，請稍後再試');
+  }
+  return position;
+}
+
 /// Owns only in-memory device fixes. Sharing is a separate, explicit operation.
 class LocalMapLocation extends ChangeNotifier {
   LocalMapLocation(this.source);

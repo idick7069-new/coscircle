@@ -33,6 +33,9 @@ rm -rf "$release/app"
 cp -a "$staging/app" "$release/app"
 chmod -R a+rX "$release"
 [[ "$(readlink -f "$current")" == "$previous" && "$(readlink -f /opt/coscircle/api/current)" == "$api" ]] || exit 1
+if [[ -f /usr/local/lib/coscircle/precompress-public.py ]]; then
+  python3 /usr/local/lib/coscircle/precompress-public.py "$release"
+fi
 ln -s "$release" "${current}.user-web-next"
 mv -Tf "${current}.user-web-next" "$current"
 switched=true

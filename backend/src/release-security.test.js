@@ -4,6 +4,11 @@ import {DatabaseSync} from 'node:sqlite';
 import {securityBoundary,setAudience,currentAudience,visibleRow,sessionDigest,canonicalMediaUrl,audienceGuard} from './release-security.js';
 import {createPrivateMedia,mayReadMedia} from './private-media.js';
 import {browserSessionBoundary} from './browser-session.js';
+import express from 'express';
+import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import sharp from 'sharp';
 
 const run=(user,work)=>new Promise((resolve,reject)=>securityBoundary({get:()=>undefined},{set(){}},()=>{setAudience(user);Promise.resolve().then(work).then(resolve,reject);}));
 test('request scopes never share review permissions across simultaneous users',async()=>{
@@ -27,7 +32,7 @@ test('private references enforce circle membership, blocking, suspension and rev
  assert.equal(mayReadMedia({...state,owner:{...owner,is_test_account:1},publicReference:true}),false);
  assert.equal(mayReadMedia({...state,owner:{...owner,is_test_account:1},viewer:{userId:1,includeTestData:true},circleMember:true}),true);
 });
-function mediaFixture(t){
+function mediaFixture(t,uploadDir='/private/media'){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  db.function('UTC_TIMESTAMP',()=> '2026-11-24 00:00:00');
  db.function('JSON_CONTAINS',(array,value)=>Number(JSON.parse(array).includes(JSON.parse(value))));
@@ -38,13 +43,16 @@ function mediaFixture(t){
  db.prepare('INSERT INTO account_uploads VALUES(?,2)').run(name);db.prepare('INSERT INTO event_bookings VALUES(2,10,?)').run(url);
  const pool={execute:async(sql,params=[])=>[db.prepare(sql).all(...params.map(v=>typeof v==='boolean'?Number(v):v))]};
  let now=1800000000000;
- const media=createPrivateMedia(pool,{key:Buffer.alloc(32,1).toString('base64'),uploadDir:'/private/media',now:()=>now});
+ const media=createPrivateMedia(pool,{key:Buffer.alloc(32,1).toString('base64'),uploadDir,now:()=>now});
  const response=()=>({code:200,headers:{},set(v){Object.assign(this.headers,v);return this;},sendStatus(n){this.code=n;return this;},sendFile(file){this.file=file;return this;}});
  const download=async(signed)=>{const u=new URL(signed);const res=response();await media.download({params:{file:name},query:Object.fromEntries(u.searchParams)},res);return res;};
  return {db,pool,media,url,download,advance:ms=>now+=ms};
 }
 test('private images reject unsigned, tampered, expired and revoked grants; valid circle grants are no-store',async t=>{
- const f=mediaFixture(t);assert.equal(await f.media.grant(f.url,{id:1,session_token:'digest-1'}),'');
+ const directory=await mkdtemp(path.join(os.tmpdir(),'coscircle-media-'));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const f=mediaFixture(t,directory);await writeFile(path.join(directory,new URL(f.url).pathname.split('/').at(-1)),Buffer.from('fixture'));
+ assert.equal(await f.media.grant(f.url,{id:1,session_token:'digest-1'}),'');
  f.db.exec('INSERT INTO circle_members VALUES(1,5),(2,5)');
  const signed=await f.media.grant(f.url,{id:1,session_token:'digest-1'});assert(signed.includes('?e='));
  assert.equal((await f.download(f.url)).code,404);assert.equal((await f.download(signed.replace('s=','s=0'))).code,404);
@@ -56,6 +64,35 @@ test('ordinary requests cannot address fixture resources by guessing IDs while r
  const pool={execute:async()=>[[{fixture:1,account_status:'active'}]]};
  await assert.rejects(run({id:1},()=>audienceGuard(pool,{path:'/api/events/617/participants'})),{status:404});
  await run({id:2,can_view_test_data:1},()=>audienceGuard(pool,{path:'/api/events/617/participants'}));
+});
+test('thumbnail and 304 requests recheck blocks, circle membership, sessions and review isolation; originals survive',async t=>{
+ const directory=await mkdtemp(path.join(os.tmpdir(),'coscircle-media-'));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const f=mediaFixture(t,directory);
+ f.db.exec('INSERT INTO circle_members VALUES(1,5),(2,5)');
+ const name=new URL(f.url).pathname.split('/').at(-1);
+ const original=await sharp({create:{width:1600,height:1200,channels:4,background:'#ff86aa'}}).png().toBuffer();
+ await writeFile(path.join(directory,name),original);
+ const app=express();app.get('/uploads/:file',f.media.download);
+ const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
+ t.after(()=>new Promise(r=>server.close(r)));
+ const signed=await f.media.grant(f.url,{id:1,session_token:'digest-1'});
+ const local=value=>`http://127.0.0.1:${server.address().port}${new URL(value).pathname}${new URL(value).search}`;
+ const image=await fetch(local(signed)+'&w=384');assert.equal(image.status,200);
+ const bytes=Buffer.from(await image.arrayBuffer());
+ assert(bytes.length<original.length);assert.equal((await sharp(bytes).metadata()).width,384);
+ const etag=image.headers.get('etag');assert(etag);assert.match(image.headers.get('cache-control'),/no-store/);
+ const conditional=()=>fetch(local(signed)+'&w=384',{headers:{'If-None-Match':etag}});
+ assert.equal((await conditional()).status,304);
+ for(const bad of ['1','0','100000','../a','384&w=128'])assert.equal((await fetch(local(signed)+'&w='+bad)).status,404);
+ f.db.exec('INSERT INTO user_blocks VALUES(2,1)');assert.equal((await conditional()).status,404);
+ f.db.exec('DELETE FROM user_blocks;DELETE FROM circle_members WHERE user_id=1');assert.equal((await conditional()).status,404);
+ f.db.exec('INSERT INTO circle_members VALUES(1,5);UPDATE users SET is_test_account=1 WHERE id=2');assert.equal((await conditional()).status,404);
+ f.db.exec('UPDATE users SET is_test_account=0 WHERE id=2;UPDATE users SET account_status=\'suspended\' WHERE id=2');assert.equal((await conditional()).status,404);
+ f.db.exec('UPDATE users SET account_status=\'active\' WHERE id=2');
+ const full=await fetch(local(signed));assert.deepEqual(Buffer.from(await full.arrayBuffer()),original);
+ assert.deepEqual(await readFile(path.join(directory,name)),original);
+ f.db.exec("UPDATE users SET session_token='revoked' WHERE id=1");assert.equal((await conditional()).status,404);
 });
 test('browser logins deliver an HttpOnly cookie and omit the raw bearer secret from JSON',()=>{
  const headers={'origin':'https://coscircle.app','x-coscircle-client':'web'};const req={method:'POST',get:n=>headers[n]};

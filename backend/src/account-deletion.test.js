@@ -102,6 +102,10 @@ function fixture(options = {}) {
     },
   };
   const fileSystem = {
+    rm: async (directory, options) => {
+      assert.equal(path.dirname(directory), path.join(uploadDir, '.variants-v1'));
+      assert.deepEqual(options, {recursive:true,force:true});
+    },
     mkdir: async () => {},
     writeFile: async (file, bytes, flags) => {
       assert.deepEqual(flags, {flag: 'wx'});

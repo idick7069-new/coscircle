@@ -25,6 +25,7 @@ import 'package:intl/date_symbol_data_local.dart';
 import 'local_map_location_test.dart' show FakeLocalSource, fix;
 
 class _Map extends maps.GoogleMapsFlutterPlatform {
+  final createdIds = <int>{};
   @override
   Widget buildViewWithConfiguration(
     int creationId,
@@ -32,7 +33,10 @@ class _Map extends maps.GoogleMapsFlutterPlatform {
     required maps.MapWidgetConfiguration widgetConfiguration,
     maps.MapConfiguration mapConfiguration = const maps.MapConfiguration(),
     maps.MapObjects mapObjects = const maps.MapObjects(),
-  }) => const SizedBox.expand();
+  }) {
+    createdIds.add(creationId);
+    return const SizedBox.expand();
+  }
 }
 
 class _Locations implements LocationRepository {
@@ -84,6 +88,118 @@ class _Locations implements LocationRepository {
 
 void main() {
   setUpAll(() => initializeDateFormatting('zh_TW'));
+  testWidgets(
+    'native map is not created until the current activity is resolved',
+    (tester) async {
+      final previous = maps.GoogleMapsFlutterPlatform.instance;
+      final platform = _Map();
+      maps.GoogleMapsFlutterPlatform.instance = platform;
+      addTearDown(() => maps.GoogleMapsFlutterPlatform.instance = previous);
+      var events = Completer<List<CosEvent>>();
+      final source = FakeLocalSource()
+        ..allowed = LocationPermission.deniedForever;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            eventsProvider.overrideWith((ref) => events.future),
+            circlesProvider.overrideWith((ref) async => []),
+            locationRepositoryProvider.overrideWithValue(_Locations()),
+            localLocationSourceProvider.overrideWithValue(source),
+          ],
+          child: const MaterialApp(home: CurrentEventPage()),
+        ),
+      );
+      await pumpUI(tester);
+      expect(
+        platform.createdIds,
+        isEmpty,
+        reason: 'An unresolved event must not create then destroy a native map',
+      );
+      events.complete([]);
+      await pumpUI(tester);
+      expect(platform.createdIds.length, 1);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(CurrentEventPage)),
+      );
+      events = Completer<List<CosEvent>>();
+      container.invalidate(eventsProvider);
+      await pumpUI(tester);
+      expect(
+        platform.createdIds.length,
+        1,
+        reason: 'Refreshing activity data must keep the existing native map',
+      );
+      expect(find.byType(GoogleMap), findsOneWidget);
+      events.complete([]);
+      await pumpUI(tester);
+      expect(platform.createdIds.length, 1);
+      await tester.pumpWidget(const SizedBox());
+      await source.stream.close();
+    },
+  );
+  for (final permission in [
+    LocationPermission.denied,
+    LocationPermission.deniedForever,
+    LocationPermission.unableToDetermine,
+  ]) {
+    testWidgets(
+      'map exists but sharing cannot upload without a granted permission: $permission',
+      (tester) async {
+        final previous = maps.GoogleMapsFlutterPlatform.instance;
+        maps.GoogleMapsFlutterPlatform.instance = _Map();
+        addTearDown(() => maps.GoogleMapsFlutterPlatform.instance = previous);
+        final source = FakeLocalSource()
+          ..allowed = permission
+          ..initial.complete(fix(25.01));
+        final repository = _Locations();
+        await _mountPermissionScenario(tester, source, repository);
+        expect(find.byType(GoogleMap), findsOneWidget);
+        expect(
+          tester.widget<GoogleMap>(find.byType(GoogleMap)).myLocationEnabled,
+          false,
+        );
+        await tester.tap(find.byTooltip('分享位置'));
+        await pumpUI(tester);
+        await tester.tap(find.text('設定分享'));
+        await pumpUI(tester);
+        await tester.tap(find.text('分享'));
+        await pumpUI(tester);
+        expect(repository.writes, isEmpty);
+        expect(source.currentCalls, 0);
+        expect(find.textContaining('已分享位置，'), findsNothing);
+        await tester.pumpWidget(const SizedBox());
+        await source.stream.close();
+      },
+    );
+  }
+  testWidgets(
+    'permission granted at sharing also resumes the local map location',
+    (tester) async {
+      final previous = maps.GoogleMapsFlutterPlatform.instance;
+      maps.GoogleMapsFlutterPlatform.instance = _Map();
+      addTearDown(() => maps.GoogleMapsFlutterPlatform.instance = previous);
+      final source = _GrantOnSharingSource()..initial.complete(fix(25.01));
+      final repository = _Locations();
+      await _mountPermissionScenario(tester, source, repository);
+      expect(
+        tester.widget<GoogleMap>(find.byType(GoogleMap)).myLocationEnabled,
+        false,
+      );
+      await tester.tap(find.byTooltip('分享位置'));
+      await pumpUI(tester);
+      await tester.tap(find.text('設定分享'));
+      await pumpUI(tester);
+      await tester.tap(find.text('分享'));
+      await pumpUI(tester);
+      expect(repository.writes, [#shareLocation]);
+      expect(
+        tester.widget<GoogleMap>(find.byType(GoogleMap)).myLocationEnabled,
+        true,
+      );
+      await tester.pumpWidget(const SizedBox());
+      await source.stream.close();
+    },
+  );
   testWidgets(
     'enter, GPS movement, refresh, background and re-entry never upload coordinates',
     (tester) async {
@@ -279,4 +395,53 @@ Future<void> pumpUI(WidgetTester tester) async {
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 600));
   await tester.pump(const Duration(milliseconds: 600));
+}
+
+Future<void> _mountPermissionScenario(
+  WidgetTester tester,
+  FakeLocalSource source,
+  _Locations repository,
+) async {
+  final now = DateTime.now();
+  final date = DateTime(now.year, now.month, now.day);
+  final event = CosEvent(
+    id: 'no-permission',
+    name: '今日測試',
+    category: '測試',
+    startDate: date,
+    endDate: date,
+    venue: '測試',
+    detailedAddress: '',
+    fee: '',
+    organizer: '',
+    description: '',
+    isJoined: true,
+    joinedDayIndexes: const [1],
+  );
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        localLocationSourceProvider.overrideWithValue(source),
+        locationRepositoryProvider.overrideWithValue(repository),
+        venueLocationRepositoryProvider.overrideWithValue(_Venue()),
+        eventsProvider.overrideWith((ref) async => [event]),
+        circlesProvider.overrideWith((ref) async => []),
+      ],
+      child: const MaterialApp(home: CurrentEventPage()),
+    ),
+  );
+  await pumpUI(tester);
+  await tester.pump(const Duration(seconds: 5));
+  await pumpUI(tester);
+}
+
+class _GrantOnSharingSource extends FakeLocalSource {
+  _GrantOnSharingSource() {
+    allowed = LocationPermission.denied;
+  }
+  @override
+  Future<LocationPermission> requestPermission() {
+    if (prompts > 0) allowed = LocationPermission.whileInUse;
+    return super.requestPermission();
+  }
 }

@@ -196,6 +196,7 @@ export function createAccountDeletionService(pool, {
           if (!uploadName.test(name) || !owned || owned.user_id != null) throw new Error('unsafe_upload_cleanup');
           try { await fileSystem.unlink(path.join(directory, name)); }
           catch (error) { if (error.code !== 'ENOENT') throw error; }
+          await fileSystem.rm(path.join(directory, '.variants-v1', name), {recursive:true,force:true});
           await db.execute('DELETE FROM account_upload_cleanup WHERE file_name=?', [name]);
           await db.execute('DELETE FROM account_uploads WHERE file_name=? AND user_id IS NULL', [name]);
           return true;

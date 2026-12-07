@@ -295,7 +295,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
       _resetEventScopedState();
       _snapshotScope = snapshotScope;
     }
-    final isResolvingEvent = events.isLoading;
+    final isResolvingEvent = events.isLoading && !events.hasValue;
     final locations = event == null
         ? const AsyncData(<SharedLocation>[])
         : ref.watch(sharedLocationsProvider(event.id));
@@ -308,6 +308,12 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
     final circles = ref.watch(circlesProvider);
     final circleItems =
         circles.whenOrNull(data: (items) => items) ?? const <CircleGroup>[];
+
+    if (isResolvingEvent) {
+      return const Scaffold(
+        body: SafeArea(child: Center(child: _CurrentEventLoadingCard())),
+      );
+    }
 
     return Scaffold(
       appBar: null,
@@ -450,26 +456,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                           : null,
                     ),
                   ),
-                if (isResolvingEvent)
-                  Positioned.fill(
-                    child: LayoutBuilder(
-                      builder: (context, constraints) => Padding(
-                        padding: EdgeInsets.fromLTRB(
-                          24,
-                          (constraints.maxHeight * 0.3).clamp(88.0, 166.0),
-                          24,
-                          16,
-                        ),
-                        child: Align(
-                          alignment: Alignment.topCenter,
-                          child: SingleChildScrollView(
-                            child: const _CurrentEventLoadingCard(),
-                          ),
-                        ),
-                      ),
-                    ),
-                  )
-                else if (event == null)
+                if (event == null)
                   Positioned.fill(
                     child: LayoutBuilder(
                       builder: (context, constraints) => Padding(
@@ -1544,6 +1531,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
       if (settings == null || !mounted) return;
       final position = await _currentPosition();
       if (!await _confirmPositionForEvent(eventId, dayIndex, position)) return;
+      await ensureLocationAccess(ref.read(localLocationSourceProvider));
       if (!mounted) return;
       await ref
           .read(locationRepositoryProvider)
@@ -1626,6 +1614,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
     try {
       final position = await _currentPosition();
       if (!await _confirmPositionForEvent(eventId, dayIndex, position)) return;
+      await ensureLocationAccess(ref.read(localLocationSourceProvider));
       if (!mounted) return;
       await ref
           .read(locationRepositoryProvider)
@@ -1840,26 +1829,11 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
   }
 
   Future<Position> _currentPosition() async {
-    final source = ref.read(localLocationSourceProvider);
-    final serviceEnabled = await source.serviceEnabled();
-    if (!serviceEnabled) {
-      throw Exception('請先開啟手機定位服務');
-    }
-
-    var permission = await source.permission();
-    if (permission == LocationPermission.denied) {
-      permission = await source.requestPermission();
-    }
-
-    if (permission == LocationPermission.denied) {
-      throw Exception('需要允許定位權限才能分享位置');
-    }
-
-    if (permission == LocationPermission.deniedForever) {
-      throw Exception('定位權限已被永久拒絕，請到系統設定開啟 CosCircle 的定位權限');
-    }
-
-    return source.current();
+    final position = await currentSharingPosition(
+      ref.read(localLocationSourceProvider),
+    );
+    if (mounted) _syncLocalLocation();
+    return position;
   }
 
   void _showLocationSheet(SharedLocation location, String eventId) {

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../core/utils/secure_media_image.dart';
 
 Future<void> showPhotoPreview(
   BuildContext context,
@@ -8,8 +9,15 @@ Future<void> showPhotoPreview(
   return Navigator.of(context).push<void>(
     MaterialPageRoute(
       fullscreenDialog: true,
-      builder: (_) =>
-          _PhotoPreviewPage(images: images, initialIndex: initialIndex),
+      builder: (_) => _PhotoPreviewPage(
+        images: images
+            .map(
+              (image) =>
+                  image is SecureMediaImage ? image.originalImage : image,
+            )
+            .toList(),
+        initialIndex: initialIndex,
+      ),
     ),
   );
 }
