@@ -1,3 +1,4 @@
+import {findSessionUser,lockSessionUser,validUserSession} from './user-sessions.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -44,12 +45,6 @@ function fail(code) {
 function validId(id) {
   return (typeof id === 'string' && /^[1-9][0-9]*$/.test(id)) ||
     (typeof id === 'number' && Number.isSafeInteger(id) && id > 0);
-}
-function sameToken(actual, supplied) {
-  if (typeof actual !== 'string' || typeof supplied !== 'string' || !supplied || supplied.length > 191) return false;
-  const a = Buffer.from(actual);
-  const b = Buffer.from(supplied);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 function activeAdmin(user) {
   return Boolean(user && Number(user.is_admin) === 1 && user.account_status === 'active');
@@ -103,7 +98,7 @@ export function createAccountDeletionService(pool, {
     return inTransaction(pool, async db => {
       const admins = await lockAdmins(db);
       const actor = await lockUser(db, adminUserId);
-      if (!actor || !sameToken(actor.session_token, sessionToken) || actor.account_status !== 'active') {
+      if (!actor || !await validUserSession(db,actor,sessionToken) || actor.account_status !== 'active') {
         fail('authentication_required');
       }
       if (!activeAdmin(actor)) fail('admin_required');
@@ -226,7 +221,7 @@ export function createAccountDeletionService(pool, {
     let appleSubject;
     if (hasApple) {
       if (!fetchAppleProfile) fail('apple_reauthentication_required');
-      const [[current]] = await pool.execute('SELECT id FROM users WHERE session_token=?', [sessionToken]);
+      const current = await findSessionUser(pool,sessionToken);
       if (!current) fail('authentication_required');
       try {
         const profile = await fetchAppleProfile(appleCredential, {purpose: 'delete', userId: current.id, sessionToken});
@@ -250,8 +245,8 @@ export function createAccountDeletionService(pool, {
     }
     const result = await inTransaction(pool, async db => {
       const admins = await lockAdmins(db);
-      const [[user]] = await db.execute('SELECT * FROM users WHERE session_token=? FOR UPDATE', [sessionToken]);
-      if (!user || !sameToken(user.session_token, sessionToken) || user.account_status !== 'active') {
+      const user = await lockSessionUser(db,sessionToken);
+      if (!user || !await validUserSession(db,user,sessionToken) || user.account_status !== 'active') {
         fail('authentication_required');
       }
       const [identities] = await db.execute('SELECT provider, provider_user_id, password_hash FROM user_auth_identities WHERE user_id=? FOR UPDATE', [user.id]);

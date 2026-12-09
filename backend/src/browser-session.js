@@ -1,3 +1,4 @@
+import {findSessionUser} from './user-sessions.js';
 import {sessionDigest} from './release-security.js';
 const name='__Host-coscircle-session';
 export function cookieSession(req) {
@@ -11,6 +12,7 @@ export function browserSessionBoundary(req,res,next) {
   if (raw && !req.authSessionDigest) {
     if (!['GET','HEAD','OPTIONS'].includes(req.method) && req.get('origin')!=='https://coscircle.app')return res.status(403).json({error:'invalid_session_origin'});
     req.authSessionDigest=sessionDigest(raw);
+    req.browserSessionToken=raw;
   }
   if (req.get('x-coscircle-client')==='web' && req.get('origin')==='https://coscircle.app') {
     const json=res.json.bind(res);
@@ -27,7 +29,8 @@ export function browserSessionBoundary(req,res,next) {
 export function registerBrowserSessions(app,pool) {
   const current=async(req)=>{
     if(!req.authSessionDigest)return null;
-    const [[user]]=await pool.execute("SELECT id FROM users WHERE session_token=? AND session_expires_at>UTC_TIMESTAMP() AND account_status='active' AND (is_test_account=FALSE OR can_view_test_data=TRUE OR is_admin=TRUE)",[req.authSessionDigest]);
+    const user=await findSessionUser(pool,req.authSessionDigest,{renew:true});
+    if (user && req.browserSessionToken) setSessionCookie(req.res,req.browserSessionToken);
     return user;
   };
   app.get('/api/auth/session',async(req,res,next)=>{

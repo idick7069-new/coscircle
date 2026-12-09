@@ -3,6 +3,8 @@ import path from 'node:path';
 import {stat} from 'node:fs/promises';
 import {canonicalMediaUrl,currentAudience} from './release-security.js';
 import {createMediaVariants,mediaWidths} from './media-variants.js';
+import {sessionMediaViewer} from './user-sessions.js';
+import {sessionDigest} from './release-security.js';
 const filename=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(jpg|png|webp)$/;
 const origin='https://coscircle.app';
 export function mediaName(value) {
@@ -17,16 +19,12 @@ export function mayReadMedia({viewer,owner,publicReference,bookingReference,circ
   if (blocked) return false;
   return publicReference || (bookingReference && (owner.booking_visibility==='public' || circleMember));
 }
-export function createPrivateMedia(pool,{key=process.env.MEDIA_SIGNING_KEY,uploadDir,canReadFeedMedia=async()=>({referenced:false,allowed:false}),now=()=>Date.now()}={}) {
+export function createPrivateMedia(pool,{key=process.env.MEDIA_SIGNING_KEY,uploadDir,findViewer=(id,options)=>sessionMediaViewer(pool,id,options),canReadFeedMedia=async()=>({referenced:false,allowed:false}),now=()=>Date.now()}={}) {
   if (typeof key!=='string'||Buffer.from(key,'base64').length!==32) throw Error('media_signing_key_required');
   const secret=Buffer.from(key,'base64');
   const variant=createMediaVariants(uploadDir);
   const sign=(name,expires,user)=>crypto.createHmac('sha256',secret).update([name,expires,user?.id??0,user?.session_token??'public'].join('\n')).digest('hex');
-  async function viewer(id) {
-    if (!id) return null;
-    const [[u]]=await pool.execute("SELECT id,is_admin,is_test_account,can_view_test_data,session_token FROM users WHERE id=? AND account_status='active' AND session_expires_at>UTC_TIMESTAMP() AND session_token IS NOT NULL",[id]);
-    return u??null;
-  }
+  const viewer=(id,options={})=>findViewer(id,options);
   async function allowed(name,user) {
     const url=origin+'/uploads/'+name;
     const [[tracking]]=await pool.execute('SELECT user_id FROM account_uploads WHERE file_name=?',[name]);
@@ -50,13 +48,13 @@ export function createPrivateMedia(pool,{key=process.env.MEDIA_SIGNING_KEY,uploa
     const name=mediaName(value);if(!name) return value;
     if (!await allowed(name,user)) return '';
     const expires=Math.floor(now()/60000)*60+300;
-    return `${origin}/uploads/${name}?e=${expires}&v=${user?.id??0}&s=${sign(name,expires,user)}`;
+    return `${origin}/uploads/${name}?e=${expires}&v=${user?.id??0}${user?.media_session_id?'&sid='+user.media_session_id:''}&s=${sign(name,expires,user)}`;
   }
   function responseBoundary(req,res,next) {
     const original=res.json.bind(res);
     res.json=(body)=>{
       (async()=>{
-        const user=await viewer(currentAudience().userId ?? (body?.token&&body?.user?.id));
+        const user=await viewer(currentAudience().userId ?? (body?.token&&body?.user?.id),{digest:(body?.user?.id && /^[a-f0-9]{64}$/.test(body?.token??'') ? sessionDigest(body.token) : req.authSessionDigest)});
         const cache=new Map();
         async function visit(value) {
           if (typeof value==='string'&&mediaName(value)) {
@@ -82,7 +80,9 @@ export function createPrivateMedia(pool,{key=process.env.MEDIA_SIGNING_KEY,uploa
     const expires=Number(req.query.e),id=String(req.query.v??''),signature=String(req.query.s??'');
     if(!filename.test(name)||!Number.isSafeInteger(expires)||expires<Math.floor(now()/1000)||expires>Math.floor(now()/1000)+300||!/^\d+$/.test(id)||! /^[a-f0-9]{64}$/.test(signature))return res.sendStatus(404);
     try {
-      const user=await viewer(id==='0'?null:id);if(id!=='0'&&!user)return res.sendStatus(404);
+      const sid=req.query.sid;
+      if(sid!==undefined && (typeof sid!=='string'||!/^[a-f0-9]{64}$/.test(sid)))return res.sendStatus(404);
+      const user=await viewer(id==='0'?null:id,{sessionId:sid});if(id!=='0'&&!user)return res.sendStatus(404);
       if(!crypto.timingSafeEqual(Buffer.from(signature),Buffer.from(sign(name,expires,user)))||!await allowed(name,user))return res.sendStatus(404);
       let file=path.join(uploadDir,name);
       // Every variant and conditional request passes the same current ACL checks above.
@@ -99,7 +99,7 @@ export function createPrivateMedia(pool,{key=process.env.MEDIA_SIGNING_KEY,uploa
     const value=req.body?.url;
     if (!mediaName(value)) return res.status(400).json({error:'invalid_media_url'});
     try {
-      const url=await grant(value,await viewer(currentAudience().userId));
+      const url=await grant(value,await viewer(currentAudience().userId,{digest:req.authSessionDigest}));
       if(!url)return res.status(404).json({error:'resource_not_found'});
       res.json({url});
     }catch{return res.status(503).json({error:'media_unavailable'});}

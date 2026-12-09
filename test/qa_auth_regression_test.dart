@@ -265,6 +265,24 @@ void main() {
     );
   }
 
+  for (final code in ['invalid_apple_credential', 'invalid_social_token']) {
+    test(
+      'provider reauthentication failure does not sign out the app: $code',
+      () async {
+        final adapter = _Adapter((_) => _json({'error': code}, 401));
+        final client = ApiClient(baseUrl: 'https://api.test', adapter: adapter);
+        await client.persistAuthToken('A');
+        await expectLater(
+          client.post('/me/auth-identities/apple'),
+          throwsA(isA<DioException>()),
+        );
+        expect(await TokenStore().read(), 'A');
+        expect(sessionExpired.value, isFalse);
+        expect(client.captureSession().isActive, isTrue);
+      },
+    );
+  }
+
   test('Q01 current 401 clears the token and expires the session', () async {
     final adapter = _Adapter((_) => _json({'error': 'unauthorized'}, 401));
     final client = ApiClient(baseUrl: 'https://api.test', adapter: adapter);
@@ -273,6 +291,18 @@ void main() {
     expect(await TokenStore().read(), isNull);
     expect(sessionExpired.value, isTrue);
     expect(() => client.captureSession(), throwsStateError);
+  });
+
+  test('unclassified startup 401 preserves the stored session', () async {
+    final adapter = _Adapter((_) => _json({}, 401));
+    final client = ApiClient(baseUrl: 'https://api.test', adapter: adapter);
+    await client.persistAuthToken('A');
+    await expectLater(
+      AuthRepository(apiClient: client).restoreToken(),
+      throwsA(isA<DioException>()),
+    );
+    expect(await TokenStore().read(), 'A');
+    expect(sessionExpired.value, isFalse);
   });
 
   test(

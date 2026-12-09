@@ -17,6 +17,8 @@ abstract class LocalLocationSource {
 }
 
 class DeviceLocationSource implements LocalLocationSource {
+  DeviceLocationSource({this.background = false});
+  final bool background;
   static const _settings = LocationSettings(
     accuracy: LocationAccuracy.high,
     distanceFilter: 5,
@@ -38,7 +40,34 @@ class DeviceLocationSource implements LocalLocationSource {
   );
   @override
   Stream<Position> watch() =>
-      Geolocator.getPositionStream(locationSettings: _settings);
+      Geolocator.getPositionStream(locationSettings: locationSettings);
+
+  LocationSettings get locationSettings {
+    if (kIsWeb) return _settings;
+    if (defaultTargetPlatform == TargetPlatform.android && background) {
+      return AndroidSettings(
+        accuracy: LocationAccuracy.high,
+        distanceFilter: 5,
+        intervalDuration: const Duration(seconds: 10),
+        foregroundNotificationConfig: const ForegroundNotificationConfig(
+          notificationTitle: 'CosCircle 即時位置分享中',
+          notificationText: '移動時會更新給你選定的對象；可在現場頁關閉',
+          notificationChannelName: '即時位置分享',
+          enableWakeLock: true,
+          setOngoing: true,
+        ),
+      );
+    }
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      return AppleSettings(
+        accuracy: LocationAccuracy.high,
+        distanceFilter: 5,
+        allowBackgroundLocationUpdates: background,
+        showBackgroundLocationIndicator: background,
+      );
+    }
+    return _settings;
+  }
 }
 
 enum LocalLocationIssue { serviceDisabled, denied, deniedForever, unavailable }
@@ -158,13 +187,23 @@ class LocalMapLocation extends ChangeNotifier {
     notifyListeners();
   }
 
-  void stop() {
+  /// Release the sole native stream before switching foreground/background settings.
+  Future<void> stopAndWait() async {
     _active = false;
     _generation++;
-    unawaited(_subscription?.cancel());
+    final subscription = _subscription;
     _subscription = null;
     enabled = false;
     position = null;
+    await subscription?.cancel();
+  }
+
+  void showExternal(Position fix) {
+    _accept(fix);
+  }
+
+  void stop() {
+    unawaited(stopAndWait().catchError((Object _) {}));
   }
 
   @override

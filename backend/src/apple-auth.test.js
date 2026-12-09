@@ -1,3 +1,4 @@
+import {seedLegacySessions} from '../test-support/legacy-sessions.js';
 import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
@@ -111,6 +112,7 @@ function fixture() {
         .replace(/ ENGINE=InnoDB/, "")
         .replace(/,\s*\)/g, ")"),
     );
+  seedLegacySessions(db);
   const execute = async (sql, args = []) => {
     const query = sql
       .replaceAll(" FOR UPDATE", "")

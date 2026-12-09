@@ -1,3 +1,4 @@
+import {seedLegacySessions} from '../test-support/legacy-sessions.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -10,6 +11,7 @@ test('per-device social preference, block, suspension, expired session and fixtu
  CREATE TABLE user_blocks(blocker_user_id INTEGER,blocked_user_id INTEGER);
  INSERT INTO users(id)VALUES(1),(2);
  INSERT INTO device_push_tokens VALUES(2,'social-on',1,0),(2,'event-only',0,1);`);
+ seedLegacySessions(db);
  const pool={execute:async(sql,args)=>{const stmt=db.prepare(sql);return stmt.columns().length?[stmt.all(...args)]:[stmt.run(...args)];}};
  const sent=[];const notify=createSocialPush(pool,async p=>{sent.push(p);return {invalidTokens:[]};});
  const data={actorId:1,recipientId:2,type:'friend_invite'};
@@ -20,7 +22,7 @@ test('per-device social preference, block, suspension, expired session and fixtu
  db.exec("DELETE FROM user_blocks;UPDATE users SET account_status='suspended' WHERE id=1");await notify(data);assert.equal(sent.length,1);
  db.exec("UPDATE users SET account_status='active',is_test_account=1 WHERE id=1");await notify(data);assert.equal(sent.length,1);
  db.exec('UPDATE users SET can_view_test_data=1 WHERE id=2');await notify(data);assert.equal(sent.length,2);
- db.exec("UPDATE users SET session_expires_at='2020' WHERE id=2");await notify(data);assert.equal(sent.length,2);
+ db.exec("UPDATE user_sessions SET expires_at_ms=0 WHERE user_id=2");await notify(data);assert.equal(sent.length,2);
  }finally{db.close();}
 });
 

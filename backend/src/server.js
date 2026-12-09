@@ -1,3 +1,5 @@
+import {registerLocationSync} from './location-sync.js';
+import {userSessionTableSql,migrateLegacySessions,issueUserSession,findSessionUser,revokeUserSession,pushSessionPredicate,sessionMediaViewer} from './user-sessions.js';
 import {createHealthHandler} from './health.js';
 import {createSocialPush, pushPreferences} from './social-push.js';
 import {circleInviteUrl} from './circle-invite-link.js';
@@ -97,7 +99,7 @@ app.use(
 app.use(express.json({ limit: '10mb' }));
 app.use(securityBoundary);
 app.use(browserSessionBoundary);
-const privateMedia = createPrivateMedia(pool, {uploadDir,canReadFeedMedia:(url,user)=>feedMediaAccess(pool,url,user)});
+const privateMedia = createPrivateMedia(pool, {uploadDir,findViewer:(id,options)=>sessionMediaViewer(pool,id,options),canReadFeedMedia:(url,user)=>feedMediaAccess(pool,url,user)});
 app.use(privateMedia.responseBoundary);
 app.get('/uploads/:file',privateMedia.download);
 app.use(canonicalMediaBoundary);
@@ -236,11 +238,12 @@ app.post('/api/auth/register', async (req, res, next) => {
            provider, provider_user_id, public_code, email, password_hash, session_token, session_expires_at, nickname,
            avatar_url, facebook_url, bio
          )
-         VALUES ('email', ?, ?, ?, ?, ?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 30 DAY), ?, '', '', '')`,
-        [email, createPublicCode(), email, passwordHash, sessionDigest(sessionToken), nickname],
+         VALUES ('email', ?, ?, ?, ?, NULL, NULL, ?, '', '', '')`,
+        [email, createPublicCode(), email, passwordHash, nickname],
       );
       await db.execute(`INSERT INTO user_auth_identities (user_id,provider,provider_user_id,password_hash)
         VALUES (?,'email',?,?)`, [result.insertId, email, passwordHash]);
+      await issueUserSession(db,result.insertId,sessionDigest(sessionToken));
       return result;
     });
     const profile = await fetchUserProfile(result.insertId);
@@ -300,10 +303,7 @@ app.post('/api/auth/login', async (req, res, next) => {
 
     setAudience(user);
     const sessionToken = createSessionToken();
-    await pool.execute('UPDATE users SET session_token = ?, session_expires_at=DATE_ADD(UTC_TIMESTAMP(), INTERVAL 30 DAY) WHERE id = ?', [
-      sessionDigest(sessionToken),
-      user.id,
-    ]);
+    await inTransaction(pool, db => issueUserSession(db,user.id,sessionDigest(sessionToken), {expectedPasswordHash:user.passwordHash}));
     console.info('[auth/login] success', {userId: user.id});
     res.json({
       token: sessionToken,
@@ -311,6 +311,7 @@ app.post('/api/auth/login', async (req, res, next) => {
       isNewUser: false,
     });
   } catch (error) {
+    if (['authentication_required','invalid_credentials'].includes(error.code)) return res.status(401).json({error:error.code});
     console.error('[auth/login] error', {
       email: normalizeEmail(req.body.email),
       code: error.code ?? 'unknown',
@@ -323,15 +324,7 @@ app.post('/api/auth/logout', async (req, res, next) => {
   setSessionCookie(res,'',true);
   try {
     const token = bearerToken(req);
-    if (token) {
-      const [[user]] = await pool.execute('SELECT id FROM users WHERE session_token = ?', [token]);
-      if (user && req.body.pushToken) {
-        await pool.execute('DELETE FROM device_push_tokens WHERE user_id = ? AND token = ?', [user.id, req.body.pushToken]);
-      }
-      await pool.execute('UPDATE users SET session_token = NULL WHERE session_token = ?', [
-        token,
-      ]);
-    }
+    if (token) await inTransaction(pool, db => revokeUserSession(db,token));
     res.status(204).end();
   } catch (error) {
     next(error);
@@ -355,14 +348,13 @@ async function authenticateSocialProfile(provider, socialProfile, {saveIdentity 
       if (userId) {
         await db.execute(
           `UPDATE users
-            SET session_token = ?, session_expires_at=DATE_ADD(UTC_TIMESTAMP(), INTERVAL 30 DAY),
-                email = COALESCE(email, ?),
+            SET email = COALESCE(email, ?),
                 nickname = CASE
                   WHEN nickname = '' OR nickname = '圈圈新朋友' THEN ?
                   ELSE nickname
                 END
           WHERE id = ?`,
-          [sessionDigest(sessionToken), socialProfile.email, socialProfile.nickname, userId],
+          [socialProfile.email, socialProfile.nickname, userId],
         );
       } else {
         isNewUser = true;
@@ -371,13 +363,12 @@ async function authenticateSocialProfile(provider, socialProfile, {saveIdentity 
            provider, provider_user_id, public_code, email, password_hash, session_token, session_expires_at,
            nickname, avatar_url, facebook_url, bio
          )
-         VALUES (?, ?, ?, ?, NULL, ?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 30 DAY), ?, ?, '', '')`,
+         VALUES (?, ?, ?, ?, NULL, NULL, NULL, ?, ?, '', '')`,
           [
             provider,
             socialProfile.id,
             createPublicCode(),
             socialProfile.email,
-            sessionDigest(sessionToken),
             socialProfile.nickname,
             socialProfile.avatarUrl,
           ],
@@ -387,6 +378,7 @@ async function authenticateSocialProfile(provider, socialProfile, {saveIdentity 
           VALUES (?,?,?,UTC_TIMESTAMP())`, [userId, provider, socialProfile.id]);
       }
       await saveIdentity(db, userId);
+      await issueUserSession(db,userId,sessionDigest(sessionToken));
     });
     return {token: sessionToken, user: await fetchUserProfile(userId), isNewUser};
 }
@@ -522,13 +514,14 @@ app.post('/api/me/push-tokens', async (req, res, next) => {
     }
     const preferences = pushPreferences(req.body);
     await pool.execute(
-      `INSERT INTO device_push_tokens (user_id, platform, token, social_enabled, event_enabled)
-       VALUES (?, ?, ?, ?, ?)
+      `INSERT INTO device_push_tokens (user_id, platform, token, social_enabled, event_enabled, session_id)
+       VALUES (?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
+         session_id=VALUES(session_id),
          social_enabled=IF(user_id<>VALUES(user_id), VALUES(social_enabled), COALESCE(?,social_enabled)),
          event_enabled=IF(user_id<>VALUES(user_id), VALUES(event_enabled), COALESCE(?,event_enabled)),
          user_id=VALUES(user_id), platform=VALUES(platform), updated_at=CURRENT_TIMESTAMP`,
-      [req.userId, platform, token, preferences?.[0] ?? false, preferences?.[1] ?? true,
+      [req.userId, platform, token, preferences?.[0] ?? false, preferences?.[1] ?? true, req.authSessionId,
        preferences?.[0] ?? null, preferences?.[1] ?? null],
     );
     res.status(204).end();
@@ -2046,6 +2039,7 @@ app.get('/api/events/:eventId/venue-location', async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
+registerLocationSync(app,pool);
 app.get('/api/events/:eventId/locations', async (req, res, next) => {
   try {
     const [rows] = await pool.execute(
@@ -2479,6 +2473,9 @@ if (!isProduction) {
   await ensureDevUser();
 }
 await ensureCollaborationTables();
+await pool.execute(userSessionTableSql);
+await ensureColumn({tableName:'device_push_tokens',columnName:'session_id',definition:'VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL'});
+await migrateLegacySessions(pool);
 await ensureAuthIdentities(pool);
 if (appleAuth.enabled) { for (const sql of appleAuthTables) await pool.execute(sql); }
 await pool.execute(emailActionTableSql);
@@ -2492,6 +2489,7 @@ async function maintainAccountSafety() {
   await purgeExpiredReportEvidence(pool);
   await pool.execute("UPDATE social_reports SET evidence_json=NULL,details='' WHERE evidence_expires_at<=UTC_TIMESTAMP() AND evidence_json IS NOT NULL");
   await pool.execute('DELETE FROM line_web_logins WHERE expires_at<=UTC_TIMESTAMP()');
+  await pool.execute('DELETE FROM user_sessions WHERE expires_at_ms<=UNIX_TIMESTAMP(UTC_TIMESTAMP())*1000');
 }
 if (process.env.BACKGROUND_JOBS_ENABLED !== 'false') {
 await maintainAccountSafety();
@@ -2892,12 +2890,11 @@ function bearerToken(req) {
 async function resolveUserId(req) {
   const token = bearerToken(req);
   if (!token) return null;
-  const [rows] = await pool.execute(
-    "SELECT id,is_admin,is_test_account,can_view_test_data FROM users WHERE session_token = ? AND session_expires_at > UTC_TIMESTAMP() AND account_status = 'active' AND (is_test_account=FALSE OR can_view_test_data=TRUE OR is_admin=TRUE) LIMIT 1",
-    [token],
-  );
-  setAudience(rows[0]);
-  return rows[0]?.id ?? null;
+  const user = await findSessionUser(pool,token,{renew:true});
+  req.authSessionId = user?.auth_session_id;
+  if (user && req.browserSessionToken) setSessionCookie(req.res,req.browserSessionToken);
+  setAudience(user);
+  return user?.id ?? null;
 }
 
 async function hasBlockingRelation(leftUserId, rightUserId) {
@@ -2979,7 +2976,7 @@ async function notifyRecognitionRequest({
     const [tokenRows] = await pool.execute(
       `SELECT t.token
          FROM device_push_tokens t INNER JOIN users u ON u.id = t.user_id
-        WHERE t.user_id = ? AND t.event_enabled=TRUE AND u.session_token IS NOT NULL AND u.session_expires_at>UTC_TIMESTAMP() AND u.account_status = 'active'`,
+        WHERE t.user_id = ? AND t.event_enabled=TRUE AND ${pushSessionPredicate('u')} AND u.account_status = 'active'`,
       [targetUserId],
     );
     const tokens = tokenRows.map((row) => row.token);

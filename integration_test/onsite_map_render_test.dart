@@ -23,20 +23,21 @@ import 'package:intl/date_symbol_data_local.dart';
 import 'package:path_provider/path_provider.dart';
 
 // Native Maps stays real; accounts, backend activity and GPS are isolated fixtures.
-class _DeniedLocation implements LocalLocationSource {
+class _FixtureLocation implements LocalLocationSource {
+  bool allowed = false;
   @override
   Future<bool> serviceEnabled() async => true;
   @override
   Future<LocationPermission> permission() async =>
-      LocationPermission.deniedForever;
+      allowed ? LocationPermission.whileInUse : LocationPermission.denied;
   @override
   Future<LocationPermission> requestPermission() async =>
-      LocationPermission.deniedForever;
+      allowed ? LocationPermission.whileInUse : LocationPermission.denied;
   @override
-  Future<Position> current() => throw StateError('Denied GPS must not be read');
+  Future<Position> current() =>
+      throw StateError('Device GPS is not part of this isolated map fixture');
   @override
-  Stream<Position> watch() =>
-      throw StateError('Denied GPS must not be watched');
+  Stream<Position> watch() => const Stream<Position>.empty();
 }
 
 class _TracingMaps extends GoogleMapsFlutterAndroid {
@@ -106,6 +107,7 @@ void main() {
       isJoined: true,
       joinedDayIndexes: const [1],
     );
+    final location = _FixtureLocation();
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
@@ -117,7 +119,7 @@ void main() {
           sharedLocationsProvider.overrideWith((ref, id) async => []),
           meetupPointsProvider.overrideWith((ref, id) async => []),
           recognitionRequestsProvider.overrideWith((ref, id) async => []),
-          localLocationSourceProvider.overrideWithValue(_DeniedLocation()),
+          localLocationSourceProvider.overrideWithValue(location),
         ],
         child: MaterialApp(
           theme: AppTheme.dark,
@@ -206,6 +208,11 @@ void main() {
       );
     }
 
+    await frames(2);
+    expect(platform.built, isEmpty, reason: 'Permission must gate the map');
+    expect(find.text('先開啟定位，開始使用現場'), findsOneWidget);
+    location.allowed = true;
+    await tester.tap(find.text('允許定位'));
     await probe('initial');
     update(() => visible = false);
     await frames(2);

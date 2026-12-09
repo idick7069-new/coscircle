@@ -1,5 +1,8 @@
 import {visibleRow} from './release-security.js';
-export function sharedLocationsQuery() { return `SELECT shared_locations.user_id AS userId,
+export function sharedLocationsQuery({dayIndex,filter='all'}={}) {
+ const predicate={all:'1=1',followed:'isFollowed=1',circle:'isCircleMember=1',friends:'isFriend=1'}[filter];
+ if(!predicate)throw Error('invalid_location_filter');
+ const sql=`SELECT shared_locations.user_id AS userId,
               users.public_code AS publicCode,
               users.nickname,
               users.avatar_url AS avatarUrl,
@@ -84,7 +87,9 @@ export function sharedLocationsQuery() { return `SELECT shared_locations.user_id
               )
             )
           )
-        ORDER BY shared_locations.shared_at DESC`; }
+        ORDER BY shared_locations.shared_at DESC`;
+ return dayIndex===undefined?sql:`SELECT * FROM (${sql}) visible_locations WHERE dayIndex=? AND (isMe=1 OR ${predicate}) ORDER BY sharedAtEpoch DESC,userId`;
+}
 
 export const updateLocationCoordinatesQuery = `UPDATE shared_locations SET latitude=?, longitude=?, shared_at=CURRENT_TIMESTAMP
   WHERE event_id=? AND user_id=? AND day_index=?

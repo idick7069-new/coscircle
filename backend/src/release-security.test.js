@@ -1,3 +1,5 @@
+import {issueUserSession,sessionMediaViewer} from './user-sessions.js';
+import {seedLegacySessions} from '../test-support/legacy-sessions.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -41,7 +43,8 @@ function mediaFixture(t,uploadDir='/private/media'){
  INSERT INTO users(id,session_token)VALUES(1,'digest-1'),(2,'digest-2'),(3,'digest-3');INSERT INTO events(id,status,is_test_event) VALUES(10,'approved',0);`);
  const name='12345678-1234-4123-8123-123456789012.png',url='https://coscircle.app/uploads/'+name;
  db.prepare('INSERT INTO account_uploads VALUES(?,2)').run(name);db.prepare('INSERT INTO event_bookings VALUES(2,10,?)').run(url);
- const pool={execute:async(sql,params=[])=>[db.prepare(sql).all(...params.map(v=>typeof v==='boolean'?Number(v):v))]};
+ seedLegacySessions(db);
+ const pool={execute:async(sql,params=[])=>[db.prepare(sql.replaceAll(' FOR UPDATE','')).all(...params.map(v=>typeof v==='boolean'?Number(v):v))]};
  let now=1800000000000;
  const media=createPrivateMedia(pool,{key:Buffer.alloc(32,1).toString('base64'),uploadDir,now:()=>now});
  const response=()=>({code:200,headers:{},set(v){Object.assign(this.headers,v);return this;},sendStatus(n){this.code=n;return this;},sendFile(file){this.file=file;return this;}});
@@ -99,4 +102,22 @@ test('browser logins deliver an HttpOnly cookie and omit the raw bearer secret f
  const res={headers:{},append(k,v){this.headers[k]=v;},json(body){this.body=body;return this;}};
  browserSessionBoundary(req,res,()=>{});res.json({token:'a'.repeat(64),user:{id:1}});
  assert.equal(res.body.token,'cookie-session');assert.match(res.headers['Set-Cookie'],/Secure; HttpOnly; SameSite=Strict/);
+});
+
+// Exercise the same per-device viewer and download path used in production.
+test('signed image URLs survive another login but are revoked only with their issuing device',async t=>{
+ const directory=await mkdtemp(path.join(os.tmpdir(),'coscircle-session-media-'));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const f=mediaFixture(t,directory);
+ await writeFile(path.join(directory,new URL(f.url).pathname.split('/').at(-1)),Buffer.from('fixture'));
+ f.db.exec('INSERT INTO circle_members VALUES(1,5),(2,5)');
+ const first=await sessionMediaViewer(f.pool,1,{digest:'digest-1'});
+ const original=await f.media.grant(f.url,first);
+ await issueUserSession(f.pool,1,'second-device');
+ const second=await sessionMediaViewer(f.pool,1,{digest:'second-device'});
+ const other=await f.media.grant(f.url,second);
+ assert.notEqual(new URL(original).searchParams.get('sid'),new URL(other).searchParams.get('sid'));
+ assert.equal((await f.download(original)).code,200);assert.equal((await f.download(other)).code,200);
+ f.db.prepare('UPDATE user_sessions SET revoked_at_ms=1 WHERE token_digest=?').run('second-device');
+ assert.equal((await f.download(other)).code,404);assert.equal((await f.download(original)).code,200);
 });

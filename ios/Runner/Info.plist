@@ -54,8 +54,10 @@
 	<false/>
 	<key>NSCameraUsageDescription</key>
 	<string>CosCircle 需要使用相機掃描個人資訊 QRCode。</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>開啟背景即時分享後，CosCircle 會在切換 App 或鎖定螢幕時更新位置給你選定的活動同好；你可隨時關閉，並於設定時間自動停止。</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>CosCircle 需要取得你的位置，讓你在活動中分享目前所在位置給已加入活動的朋友。</string>
+	<string>CosCircle 使用定位顯示你的現場位置；開啟即時分享後，移動時會更新給你選定的活動同好。</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>CosCircle 需要存取相簿，讓你上傳頭像與活動當天預計穿著照片。</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
@@ -97,6 +99,7 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>
+		<string>location</string>
 	</array>
 </dict>
 </plist>

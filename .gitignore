@@ -55,3 +55,6 @@ backend/uploads/
 
 # Generated store media and delivery archives
 /output/
+
+# Injected on GCP; restricted public browser key is not kept in source.
+/web/maps-config.json

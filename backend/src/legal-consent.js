@@ -1,3 +1,4 @@
+import {sessionPredicate} from './user-sessions.js';
 export const LEGAL_VERSION = '2026-10-28';
 
 export const legalConsentTableSql = `CREATE TABLE IF NOT EXISTS user_legal_consents (
@@ -28,7 +29,7 @@ export function createLegalService(pool) {
       `SELECT consent.version AS acceptedVersion FROM users AS account
        LEFT JOIN user_legal_consents AS consent
          ON consent.user_id = account.id AND consent.version = ?
-       WHERE account.id = ? AND account.session_token = ? AND account.account_status = 'active'
+       WHERE account.id = ? AND ${sessionPredicate('account')} AND account.account_status = 'active'
        LIMIT 1`,
       [LEGAL_VERSION, userId, token],
     );
@@ -45,8 +46,8 @@ export function createLegalService(pool) {
     if (body.version !== LEGAL_VERSION) fail('legal_version_mismatch', 409);
     await pool.execute(
       `INSERT INTO user_legal_consents (user_id, version)
-       SELECT id, ? FROM users
-       WHERE id = ? AND session_token = ? AND account_status = 'active'
+       SELECT id, ? FROM users account
+       WHERE id = ? AND ${sessionPredicate('account')} AND account_status = 'active'
        ON DUPLICATE KEY UPDATE user_id = user_legal_consents.user_id`,
       [LEGAL_VERSION, userId, token],
     );

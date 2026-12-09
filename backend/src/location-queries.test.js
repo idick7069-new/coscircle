@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {DatabaseSync} from 'node:sqlite';
 import {sharedLocationsQuery, updateLocationCoordinatesQuery} from './location-queries.js';
+import {createLocationSync} from './location-sync.js';
 
 function fixture() {
   const db = new DatabaseSync(':memory:');
@@ -24,6 +25,63 @@ function fixture() {
   db.exec("ALTER TABLE users ADD COLUMN is_test_account INTEGER DEFAULT 0");
   return db;
 }
+
+function syncFixture(t,options={}) {
+ const db=fixture();t.after(()=>db.close());
+ const sync=createLocationSync({execute:async(sql,p)=>[db.prepare(sql).all(...p)]},options);
+ const read=(extra={})=>sync({userId:1,session:'viewer-session',eventId:10,dayIndex:2,...extra});
+ return {db,read};
+}
+test('sync sends an initial snapshot then only coordinate changes; unchanged polls are small',async t=>{
+ const {db,read}=syncFixture(t);const first=await read();assert(first.reset);assert.equal(first.updates.length,1);
+ const unchanged=await read({cursor:first.cursor});assert.equal(unchanged.reset,false);assert.deepEqual(unchanged.updates,[]);assert.equal(unchanged.version,first.version);
+ db.exec('UPDATE shared_locations SET latitude=26');
+ const changed=await read({cursor:first.cursor});assert(changed.version>first.version);assert.deepEqual(Object.keys(changed.updates[0]).sort(),['latitude','userId']);
+});
+for(const change of ["INSERT INTO user_blocks VALUES(1,2)","INSERT INTO user_blocks VALUES(2,1)","DELETE FROM circle_members WHERE user_id=2","UPDATE shared_locations SET expires_at='2000-01-01'","DELETE FROM shared_locations","UPDATE users SET account_status='suspended' WHERE id=2"]){
+ test('sync removes previously visible locations after '+change,async t=>{
+  const {db,read}=syncFixture(t);const first=await read();db.exec(change);const delta=await read({cursor:first.cursor});assert.deepEqual(delta.removed,['2']);assert.deepEqual(delta.updates,[]);
+ });
+}
+test('sync filters in SQL, scopes day/user/session/filter and resets on eviction',async t=>{
+ let now=0;const {db,read}=syncFixture(t,{now:()=>now,ttlMs:100});
+ const first=await read();
+ for(const filter of ['friends','followed'])assert.equal((await read({filter,cursor:first.cursor})).updates.length,0);
+ db.exec("INSERT INTO friendships VALUES(1,2,'accepted');INSERT INTO follows VALUES(1,2)");
+ for(const filter of ['friends','followed','circle'])assert.equal((await read({filter})).updates.length,1);
+ assert.equal((await read({dayIndex:1})).updates.length,0);
+ assert((await read({session:'different',cursor:first.cursor})).reset);
+ assert((await read({userId:2,cursor:first.cursor})).reset);
+ now=101;assert((await read({cursor:first.cursor})).reset);
+ await assert.rejects(read({filter:'all;DROP TABLE users'}),{code:'invalid_location_sync'});
+});
+test('sync restores permitted members, detects metadata and visibility changes without coordinate movement',async t=>{
+ const {db,read}=syncFixture(t);const first=await read();db.exec('DELETE FROM circle_members WHERE user_id=2');
+ const hidden=await read({cursor:first.cursor});db.exec('INSERT INTO circle_members VALUES(1,2)');
+ const restored=await read({cursor:hidden.cursor});assert.equal(restored.updates[0].nickname,'peer');
+ db.exec("UPDATE users SET nickname='changed' WHERE id=2");const changed=await read({cursor:restored.cursor});assert.equal(changed.updates[0].nickname,'changed');
+});
+test('natural expiry without a write removes a marker on the next poll',async t=>{
+ const {db,read}=syncFixture(t);let clock='2026-12-09 04:00:00';
+ db.function('CURRENT_TIMESTAMP',()=>clock);
+ db.exec("UPDATE shared_locations SET expires_at='2026-12-09 04:01:00'");
+ const first=await read();assert.equal(first.updates.length,1);
+ clock='2026-12-09 04:02:00';const next=await read({cursor:first.cursor});assert.deepEqual(next.removed,['2']);
+});
+test('bounded cache eviction resets cleanly rather than applying an unknown baseline',async t=>{
+ const {read}=syncFixture(t,{maxFrames:1});const first=await read();
+ await read({filter:'circle'});assert((await read({cursor:first.cursor})).reset);
+});
+test('1000-marker unchanged polls and single-coordinate patches avoid full profile retransmission',async()=>{
+ let rows=Array.from({length:1000},(_,i)=>({userId:i+1,dayIndex:2,nickname:'測試同好',avatarUrl:'https://coscircle.app/uploads/fixture.png',latitude:25,longitude:121,workName:'測試作品'}));
+ const read=createLocationSync({execute:async()=>[rows]});const options={userId:1,session:'synthetic',eventId:10,dayIndex:2};
+ const first=await read(options);const empty=await read({...options,cursor:first.cursor});
+ rows=rows.map((r,i)=>i===0?{...r,latitude:26}:r);
+ const changed=await read({...options,cursor:first.cursor});
+ assert(Buffer.byteLength(JSON.stringify(empty))<Buffer.byteLength(JSON.stringify(first))/100);
+ assert(Buffer.byteLength(JSON.stringify(changed))<Buffer.byteLength(JSON.stringify(first))/100);
+ assert.deepEqual(changed.updates,[{userId:1,latitude:26}]);
+});
 
 test('two shared circles still produce exactly one location per peer/day', () => {
   const db = fixture();

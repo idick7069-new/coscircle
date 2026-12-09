@@ -4,6 +4,7 @@ import '../api/api_client.dart';
 import '../models/meetup_point.dart';
 import '../models/recognition_request.dart';
 import '../models/shared_location.dart';
+import 'location_sync.dart';
 
 final locationRepositoryProvider = Provider<LocationRepository>((ref) {
   return ApiLocationRepository(apiClient: ref.watch(apiClientProvider));
@@ -11,6 +12,27 @@ final locationRepositoryProvider = Provider<LocationRepository>((ref) {
 
 abstract class LocationRepository {
   Future<List<SharedLocation>> fetchSharedLocations(String eventId);
+  Future<List<SharedLocation>> fetchMapLocations(
+    String eventId,
+    int dayIndex,
+    String filter,
+  ) async {
+    final rows = await fetchSharedLocations(eventId);
+    return rows
+        .where(
+          (row) =>
+              row.dayIndex == dayIndex &&
+              (row.isMe ||
+                  switch (filter) {
+                    'followed' => row.isFollowed,
+                    'circle' => row.isCircleMember,
+                    'friends' => row.isFriend,
+                    _ => true,
+                  }),
+        )
+        .toList();
+  }
+
   Future<List<MeetupPoint>> fetchMeetups(String eventId);
   Future<List<RecognitionRequest>> fetchRecognitions(String eventId);
   Future<void> shareLocation({
@@ -65,6 +87,38 @@ class ApiLocationRepository implements LocationRepository {
     : _apiClient = apiClient;
 
   final ApiClient _apiClient;
+  final _locationSync = LocationSyncCache();
+
+  @override
+  Future<List<SharedLocation>> fetchMapLocations(
+    String eventId,
+    int dayIndex,
+    String filter,
+  ) async {
+    final session = _apiClient.captureSession();
+    final version = _apiClient.sessionVersion;
+    try {
+      return await _locationSync.read(
+        scope: '$eventId:$dayIndex:$filter',
+        sessionVersion: version,
+        fetch: (cursor) async {
+          final response = await _apiClient.get(
+            '/events/$eventId/locations/sync',
+            session: session,
+            query: {
+              'dayIndex': dayIndex,
+              'filter': filter,
+              if (cursor != null) 'cursor': cursor,
+            },
+          );
+          session.checkActive();
+          return Map<String, dynamic>.from(response.data as Map);
+        },
+      );
+    } finally {
+      session.cancel();
+    }
+  }
 
   @override
   Future<List<SharedLocation>> fetchSharedLocations(String eventId) async {

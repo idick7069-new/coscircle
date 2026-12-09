@@ -79,7 +79,12 @@ class AuthRepository {
       await _apiClient.get('/me', session: session);
       return token;
     } on DioException catch (error) {
-      if (error.response?.statusCode != 401) rethrow;
+      final body = error.response?.data;
+      if (error.response?.statusCode != 401 ||
+          body is! Map ||
+          !['authentication_required', 'unauthorized'].contains(body['error'])) {
+        rethrow;
+      }
       return null;
     } finally {
       session.cancel();

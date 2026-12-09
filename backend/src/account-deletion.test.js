@@ -1,3 +1,4 @@
+import {seedLegacySessions} from '../test-support/legacy-sessions.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -77,6 +78,7 @@ function fixture(options = {}) {
   let commitCount = 0;
   // SQLite serializes writers. This gate models the shared admin lock for overlapping calls.
   let tail = Promise.resolve();
+  seedLegacySessions(db);
   const pool = {
     execute: async (sql, params = []) => {
       statements.push({sql, params});

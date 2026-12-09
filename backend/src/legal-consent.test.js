@@ -1,3 +1,4 @@
+import {seedLegacySessions} from '../test-support/legacy-sessions.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -16,6 +17,7 @@ function fixture(t) {
     CREATE TABLE user_legal_consents (user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
       version TEXT NOT NULL, accepted_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(user_id,version));
     INSERT INTO users VALUES (1,'session-a','active'),(2,'session-b','active'),(3,'suspended','suspended');`);
+  seedLegacySessions(db);
   const pool = {execute: async (sql, params) => {
     sql = sql.replace('ON DUPLICATE KEY UPDATE user_id = user_legal_consents.user_id',
       'ON CONFLICT(user_id,version) DO NOTHING');
@@ -69,6 +71,7 @@ test('revoked sessions, cross-account tokens, missing and suspended accounts can
   }
   await service.accept(1, acceptance, 'session-a');
   db.exec("UPDATE users SET session_token='replacement' WHERE id=1");
+  seedLegacySessions(db);
   await assert.rejects(service.status(1, 'session-a'), {code: 'authentication_required'});
   assert.equal((await service.status(1, 'replacement')).accepted, true);
   db.exec('DELETE FROM users WHERE id=1');

@@ -134,7 +134,15 @@ class ApiClient {
           handler.next(response);
         },
         onError: (error, handler) async {
+          final body = error.response?.data;
+          final authError =
+              body is Map &&
+              [
+                'authentication_required',
+                'unauthorized',
+              ].contains(body['error']);
           if (error.response?.statusCode == 401 &&
+              authError &&
               !error.requestOptions.path.startsWith('/auth/') &&
               error.requestOptions.extra['sessionVersion'] == _sessionVersion &&
               _authToken != null &&

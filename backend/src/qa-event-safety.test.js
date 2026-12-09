@@ -1,3 +1,4 @@
+import {seedLegacySessions} from '../test-support/legacy-sessions.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -56,6 +57,7 @@ function fixture() {
     INSERT INTO device_push_tokens VALUES (1,'owner-token'),(2,'peer-token'),(3,'outsider-token');`);
   db.exec('ALTER TABLE device_push_tokens ADD COLUMN event_enabled INTEGER DEFAULT 1');
   db.exec("ALTER TABLE users ADD COLUMN is_test_account INTEGER DEFAULT 0; ALTER TABLE users ADD COLUMN session_expires_at TEXT DEFAULT '2099-01-01';");
+  seedLegacySessions(db);
   return db;
 }
 

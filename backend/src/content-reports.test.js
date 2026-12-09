@@ -1,3 +1,4 @@
+import {seedLegacySessions} from '../test-support/legacy-sessions.js';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
@@ -57,6 +58,7 @@ function fixture(t) {
     return [{affectedRows: result.changes, insertId: result.lastInsertRowid}];
   };
   let queue = Promise.resolve();
+  seedLegacySessions(db);
   const pool = {execute, async getConnection() {
     const previous = queue;
     let release;

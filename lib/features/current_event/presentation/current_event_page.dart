@@ -22,6 +22,9 @@ import '../../../core/repositories/venue_location_repository.dart';
 import 'widgets/location_distance_confirmation.dart';
 import 'meetup_form_values.dart';
 import 'local_map_location.dart';
+import 'live_location_sharing.dart';
+import 'nearby_share_prompt.dart';
+import 'web_maps.dart';
 import '../../../core/models/event_day_item.dart';
 import '../../../core/models/meetup_point.dart';
 import '../../../core/models/recognition_request.dart';
@@ -42,10 +45,10 @@ import '../../social/presentation/friendship_widgets.dart'
 import 'widgets/current_event_overlays.dart';
 
 final sharedLocationsProvider = FutureProvider.autoDispose
-    .family<List<SharedLocation>, String>((ref, eventId) {
+    .family<List<SharedLocation>, (String, int, String)>((ref, scope) {
       return ref
           .watch(locationRepositoryProvider)
-          .fetchSharedLocations(eventId);
+          .fetchMapLocations(scope.$1, scope.$2, scope.$3);
     });
 
 final meetupPointsProvider = FutureProvider.autoDispose
@@ -106,10 +109,12 @@ class _LocationShareSettings {
   const _LocationShareSettings({
     required this.visibility,
     required this.expiresInMinutes,
+    this.background = true,
   });
 
   final String visibility;
   final int expiresInMinutes;
+  final bool background;
 }
 
 class CurrentEventPage extends ConsumerStatefulWidget {
@@ -135,9 +140,17 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
   static const _defaultPosition = LatLng(25.033964, 121.564468);
   LocationFilter _filter = LocationFilter.all;
   bool _isSharing = false;
+  bool _checkingSharePrompt = false;
+  DateTime? _sharePromptCheckedAt;
+  final _sharePromptGate = NearbySharePromptGate();
+  final _promptVenues = <String, VenueLocation?>{};
   bool _preparingMeetup = false;
   late final LocalMapLocation _localLocation;
   bool _askedLocalPermission = false;
+  bool _needsLocationPermission = true;
+  late final LiveLocationSharing _liveSharing;
+  bool _usingLiveLocation = false;
+  DateTime? _lastLiveUpload;
   bool _centeredOnLocalPosition = false;
   bool _hasConfirmedLocationSharing = false;
   final LatLng _initialPosition = _defaultPosition;
@@ -157,45 +170,98 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
     WidgetsBinding.instance.addObserver(this);
     _localLocation = LocalMapLocation(ref.read(localLocationSourceProvider));
     _localLocation.addListener(_onLocalLocationChanged);
+    _liveSharing = ref.read(liveLocationSharingProvider);
+    _liveSharing.addListener(_onLiveSharingChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _syncLocalLocation();
     });
     _updateRefreshTimer();
   }
 
-  void _syncLocalLocation() {
-    final state = WidgetsBinding.instance.lifecycleState;
+  void _syncLocalLocation({AppLifecycleState? lifecycle}) {
+    final state = lifecycle ?? WidgetsBinding.instance.lifecycleState;
     if (!widget.isVisible ||
         (state != null && state != AppLifecycleState.resumed)) {
       _localLocation.stop();
       if (mounted) setState(() {});
       return;
     }
+    final live = _liveSharing.active;
+    final fix = _liveSharing.lastPosition;
+    if (live != null) {
+      _usingLiveLocation = true;
+      if (fix != null) _localLocation.showExternal(fix);
+      return;
+    }
+    if (_usingLiveLocation || _liveSharing.busy) return;
     final prompt = !_askedLocalPermission;
     _askedLocalPermission = true;
     unawaited(_localLocation.start(requestPermission: prompt));
   }
 
-  void _onLocalLocationChanged() {
+  void _onLiveSharingChanged() {
     if (!mounted) return;
     setState(() {});
+    final share = _liveSharing.active;
+    final visible =
+        widget.isVisible &&
+        (WidgetsBinding.instance.lifecycleState == null ||
+            WidgetsBinding.instance.lifecycleState ==
+                AppLifecycleState.resumed);
+    if (share != null) {
+      _usingLiveLocation = true;
+      final fix = _liveSharing.lastPosition;
+      if (visible && fix != null) _localLocation.showExternal(fix);
+      if (_lastLiveUpload != _liveSharing.lastUploadedAt && visible) {
+        _lastLiveUpload = _liveSharing.lastUploadedAt;
+        ref.invalidate(sharedLocationsProvider);
+      }
+    } else if (_usingLiveLocation && !_liveSharing.busy) {
+      _usingLiveLocation = false;
+      unawaited(_resumeLocalAfterSharing());
+    }
+  }
+
+  Future<void> _resumeLocalAfterSharing() async {
+    try {
+      await _liveSharing.released;
+    } catch (_) {}
+    if (mounted) _syncLocalLocation();
+  }
+
+  void _onLocalLocationChanged() {
+    if (!mounted) return;
+    setState(() {
+      if (_localLocation.enabled) _needsLocationPermission = false;
+      if (_localLocation.issue != null) _needsLocationPermission = true;
+    });
     final position = _localLocation.position;
     if (position != null &&
         !_centeredOnLocalPosition &&
         _mapController != null) {
       _centeredOnLocalPosition = true;
       unawaited(
-        _mapController!.animateCamera(
-          CameraUpdate.newLatLngZoom(
-            LatLng(position.latitude, position.longitude),
-            17,
-          ),
-        ),
+        _mapController!
+            .animateCamera(
+              CameraUpdate.newLatLngZoom(
+                LatLng(position.latitude, position.longitude),
+                17,
+              ),
+            )
+            .catchError((Object _) {
+              _centeredOnLocalPosition = false;
+            }),
       );
     }
   }
 
   Future<void> _showMyLocalPosition() async {
+    if (_liveSharing.active != null) {
+      final fix = _liveSharing.lastPosition;
+      _centeredOnLocalPosition = false;
+      if (fix != null) _localLocation.showExternal(fix);
+      return;
+    }
     _localLocation.stop();
     _centeredOnLocalPosition = false;
     await _localLocation.start();
@@ -204,7 +270,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
     if (issue == null) return;
     final message = switch (issue) {
       LocalLocationIssue.serviceDisabled => '請開啟手機定位服務；位置只會顯示給自己。',
-      LocalLocationIssue.denied => '尚未允許定位，仍可瀏覽地圖；不會分享你的位置。',
+      LocalLocationIssue.denied => '尚未允許定位，請先授權以使用現場頁；不會分享你的位置。',
       LocalLocationIssue.deniedForever =>
         kIsWeb ? '請在瀏覽器的網站設定允許定位；位置只會顯示給自己。' : '請到系統設定允許定位；位置只會顯示給自己。',
       LocalLocationIssue.unavailable => '目前無法取得定位，請稍後再試。',
@@ -230,6 +296,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
   @override
   void dispose() {
     _refreshTimer?.cancel();
+    _liveSharing.removeListener(_onLiveSharingChanged);
     _localLocation.removeListener(_onLocalLocationChanged);
     _localLocation.dispose();
     WidgetsBinding.instance.removeObserver(this);
@@ -256,15 +323,16 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.paused) {
       return;
     }
+    var ticks = 0;
     _refreshTimer = Timer.periodic(
-      const Duration(seconds: 30),
-      (_) => _refreshCurrentEventData(),
+      const Duration(seconds: 15),
+      (_) => _refreshCurrentEventData(locationsOnly: ++ticks % 2 != 0),
     );
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    _syncLocalLocation();
+    _syncLocalLocation(lifecycle: state);
     if (state == AppLifecycleState.resumed) {
       _updateRefreshTimer();
       if (widget.isVisible) _refreshCurrentEventData();
@@ -298,7 +366,12 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
     final isResolvingEvent = events.isLoading && !events.hasValue;
     final locations = event == null
         ? const AsyncData(<SharedLocation>[])
-        : ref.watch(sharedLocationsProvider(event.id));
+        : ref.watch(
+            sharedLocationsProvider((event.id, dayIndex, _filter.name)),
+          );
+    if (event != null && locations.hasValue) {
+      _scheduleNearbySharePrompt(event, dayIndex, locations.value!);
+    }
     final meetups = event == null
         ? const AsyncData(<MeetupPoint>[])
         : ref.watch(meetupPointsProvider(event.id));
@@ -309,23 +382,112 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
     final circleItems =
         circles.whenOrNull(data: (items) => items) ?? const <CircleGroup>[];
 
+    if (_needsLocationPermission) {
+      final issue = _localLocation.issue;
+      return Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: CosCard(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.location_on_outlined, size: 40),
+                    const SizedBox(height: 16),
+                    const Text('先開啟定位，開始使用現場', textAlign: TextAlign.center),
+                    const SizedBox(height: 8),
+                    Text(
+                      issue == LocalLocationIssue.serviceDisabled
+                          ? '請開啟手機定位服務，才能查看自己的位置與使用現場功能。'
+                          : '定位用來顯示你的位置。只有開啟「即時分享位置」後，選定的對象才看得到你。',
+                      textAlign: TextAlign.center,
+                    ),
+                    if (issue == null)
+                      const Padding(
+                        padding: EdgeInsets.all(16),
+                        child: CircularProgressIndicator(),
+                      ),
+                    if (issue != null)
+                      FilledButton.icon(
+                        onPressed: () async {
+                          if (issue == LocalLocationIssue.deniedForever) {
+                            if (!kIsWeb) await Geolocator.openAppSettings();
+                          } else if (issue ==
+                              LocalLocationIssue.serviceDisabled) {
+                            if (!kIsWeb) {
+                              await Geolocator.openLocationSettings();
+                            }
+                          } else {
+                            _localLocation.stop();
+                            await _localLocation.start(requestPermission: true);
+                          }
+                        },
+                        icon: const Icon(Icons.my_location),
+                        label: Text(
+                          issue == LocalLocationIssue.deniedForever ||
+                                  issue == LocalLocationIssue.serviceDisabled
+                              ? '開啟設定'
+                              : '允許定位',
+                        ),
+                      ),
+                    if (kIsWeb && issue == LocalLocationIssue.deniedForever)
+                      const Text('請在瀏覽器的網站設定中允許定位。'),
+                    if (widget.onOpenEvents != null)
+                      TextButton(
+                        onPressed: widget.onOpenEvents,
+                        child: const Text('前往活動'),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     if (isResolvingEvent) {
       return const Scaffold(
         body: SafeArea(child: Center(child: _CurrentEventLoadingCard())),
       );
     }
 
+    final mapSdk = kIsWeb
+        ? ref.watch(webMapsSdkProvider)
+        : const AsyncData(true);
+    // Preserve the platform view during a scope change, clearing old markers.
+    final displayedLocations = locations.isLoading && !locations.hasValue
+        ? const AsyncData<List<SharedLocation>>([])
+        : locations;
     return Scaffold(
       appBar: null,
       body: SafeArea(
-        child: locations.when(
+        child: displayedLocations.when(
           data: (items) {
             final dayLocations = items
                 .where((item) => item.dayIndex == dayIndex)
                 .toList();
-            final mySharedLocation = dayLocations
-                .where((item) => item.isMe)
-                .firstOrNull;
+            final live = _liveSharing.active;
+            final fix = _liveSharing.lastPosition;
+            final mySharedLocation =
+                dayLocations.where((item) => item.isMe).firstOrNull ??
+                (live?.eventId == eventId &&
+                        live?.dayIndex == dayIndex &&
+                        fix != null
+                    ? SharedLocation(
+                        userId: 'me',
+                        nickname: '我',
+                        role: 'self',
+                        latitude: fix.latitude,
+                        longitude: fix.longitude,
+                        sharedAt: _liveSharing.lastUploadedAt ?? DateTime.now(),
+                        dayIndex: dayIndex,
+                        visibility: live!.visibility,
+                        expiresAt: live.expiresAt,
+                        isMe: true,
+                      )
+                    : null);
             _warmMarkerIcons(dayLocations);
             _detectMeetupNotifications(
               meetups.hasError || meetups.isLoading
@@ -347,50 +509,76 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
             final activeMeetup = _activeMeetup(meetupItems);
             return Stack(
               children: [
-                GoogleMap(
-                  style: Theme.of(context).brightness == Brightness.dark
-                      ? AppTheme.pixelMapStyle
-                      : null,
-                  initialCameraPosition: CameraPosition(
-                    target: _localLocation.position == null
-                        ? _initialPosition
-                        : LatLng(
+                if (mapSdk.value == true)
+                  GoogleMap(
+                    style: Theme.of(context).brightness == Brightness.dark
+                        ? AppTheme.pixelMapStyle
+                        : null,
+                    initialCameraPosition: CameraPosition(
+                      target: _localLocation.position == null
+                          ? _initialPosition
+                          : LatLng(
+                              _localLocation.position!.latitude,
+                              _localLocation.position!.longitude,
+                            ),
+                      zoom: _localLocation.position == null ? 15 : 17,
+                    ),
+                    onMapCreated: (controller) {
+                      _mapController = controller;
+                      _centeredOnLocalPosition = false;
+                      _onLocalLocationChanged();
+                    },
+                    myLocationButtonEnabled: false,
+                    myLocationEnabled:
+                        !kIsWeb && widget.isVisible && _localLocation.enabled,
+                    circles: {
+                      if (widget.isVisible && _localLocation.position != null)
+                        Circle(
+                          circleId: const CircleId('local-device-position'),
+                          center: LatLng(
                             _localLocation.position!.latitude,
                             _localLocation.position!.longitude,
                           ),
-                    zoom: _localLocation.position == null ? 15 : 17,
-                  ),
-                  onMapCreated: (controller) {
-                    _mapController = controller;
-                    _centeredOnLocalPosition = false;
-                    _onLocalLocationChanged();
-                  },
-                  myLocationButtonEnabled: false,
-                  myLocationEnabled:
-                      !kIsWeb && widget.isVisible && _localLocation.enabled,
-                  circles: {
-                    if (widget.isVisible && _localLocation.position != null)
-                      Circle(
-                        circleId: const CircleId('local-device-position'),
-                        center: LatLng(
-                          _localLocation.position!.latitude,
-                          _localLocation.position!.longitude,
+                          radius: 5,
+                          fillColor: Colors.blue,
+                          strokeColor: Colors.white,
+                          strokeWidth: 2,
+                          zIndex: 1000,
                         ),
-                        radius: 5,
-                        fillColor: Colors.blue,
-                        strokeColor: Colors.white,
-                        strokeWidth: 2,
-                        zIndex: 1000,
+                    },
+                    onLongPress: (position) {
+                      setState(() => _draftMeetupPosition = position);
+                      ScaffoldMessenger.of(
+                        context,
+                      ).showSnackBar(const SnackBar(content: Text('已放置集合點草稿')));
+                    },
+                    markers: _markersFor(dayLocations, meetupItems, eventId),
+                  ),
+                if (mapSdk.value != true)
+                  Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.map_outlined, size: 40),
+                          const SizedBox(height: 12),
+                          Text(
+                            mapSdk.isLoading
+                                ? '地圖載入中…'
+                                : '網頁地圖暫時無法載入，請重試或使用手機 App。',
+                            textAlign: TextAlign.center,
+                          ),
+                          if (!mapSdk.isLoading)
+                            TextButton(
+                              onPressed: () =>
+                                  ref.invalidate(webMapsSdkProvider),
+                              child: const Text('重新載入地圖'),
+                            ),
+                        ],
                       ),
-                  },
-                  onLongPress: (position) {
-                    setState(() => _draftMeetupPosition = position);
-                    ScaffoldMessenger.of(
-                      context,
-                    ).showSnackBar(const SnackBar(content: Text('已放置集合點草稿')));
-                  },
-                  markers: _markersFor(dayLocations, meetupItems, eventId),
-                ),
+                    ),
+                  ),
                 Positioned(
                   left: 16,
                   right: 16,
@@ -505,6 +693,11 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                       activeMeetup: activeMeetup,
                       isSharing: _isSharing,
                       mySharedLocation: mySharedLocation,
+                      liveSharing:
+                          _liveSharing.active?.eventId == eventId &&
+                          _liveSharing.active?.dayIndex == dayIndex,
+                      liveBackground: _liveSharing.active?.background == true,
+                      liveMessage: _liveSharing.message,
                       onMeetup: circleItems.isEmpty
                           ? null
                           : () => _showMeetupSheet(eventId, circleItems),
@@ -552,13 +745,14 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
     );
   }
 
-  void _refreshCurrentEventData() {
+  void _refreshCurrentEventData({bool locationsOnly = false}) {
     if (!mounted) return;
     setState(() {});
     final events = ref.read(eventsProvider).whenOrNull(data: (items) => items);
     final event = _currentEvent(events, _effectiveTarget);
     if (event == null) return;
-    ref.invalidate(sharedLocationsProvider(event.id));
+    ref.invalidate(sharedLocationsProvider);
+    if (locationsOnly) return;
     ref.invalidate(meetupPointsProvider(event.id));
     ref.invalidate(recognitionRequestsProvider(event.id));
   }
@@ -1523,30 +1717,164 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
     );
   }
 
+  void _scheduleNearbySharePrompt(
+    CosEvent event,
+    int dayIndex,
+    List<SharedLocation> rows,
+  ) {
+    final now = DateTime.now();
+    if (!widget.isVisible ||
+        _checkingSharePrompt ||
+        _isSharing ||
+        _preparingMeetup ||
+        _liveSharing.active != null ||
+        rows.any((r) => r.isMe) ||
+        _localLocation.position == null ||
+        ModalRoute.of(context)?.isCurrent != true ||
+        (_sharePromptCheckedAt != null &&
+            now.difference(_sharePromptCheckedAt!) <
+                const Duration(seconds: 30)) ||
+        resolveCurrentEventDay(
+              [event],
+              CurrentEventTarget(eventId: event.id, dayIndex: dayIndex),
+              now,
+            )?.dayIndex !=
+            dayIndex) {
+      return;
+    }
+    if (kIsWeb && ref.read(webMapsSdkProvider).value != true) return;
+    _checkingSharePrompt = true;
+    _sharePromptCheckedAt = now;
+    final sessionVersion = ref.read(apiClientProvider).sessionVersion;
+    final scope = '$sessionVersion:${event.id}:$dayIndex';
+    bool current() =>
+        mounted &&
+        widget.isVisible &&
+        ref.read(apiClientProvider).sessionVersion == sessionVersion &&
+        _snapshotScope == '${event.id}:$dayIndex' &&
+        ModalRoute.of(context)?.isCurrent == true &&
+        _liveSharing.active == null &&
+        !_isSharing &&
+        !_preparingMeetup;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      try {
+        if (!current()) return;
+        if (!_promptVenues.containsKey(scope)) {
+          _promptVenues[scope] = await ref
+              .read(venueLocationRepositoryProvider)
+              .fetch(event.id);
+        }
+        if (!current()) return;
+        final position = _localLocation.position;
+        if (position == null ||
+            !isReliablyNearVenue(
+              position,
+              _promptVenues[scope],
+              DateTime.now(),
+            )) {
+          return;
+        }
+        final profile = await ref
+            .read(profileRepositoryProvider)
+            .currentProfile();
+        if (!current() || profile == null) return;
+        final date = taipeiDateTime(DateTime.now());
+        if (!await _sharePromptGate.claim(
+              userId: profile.id,
+              eventId: event.id,
+              dayIndex: dayIndex,
+              date: '${date.year}-${date.month}-${date.day}',
+            ) ||
+            !current()) {
+          return;
+        }
+        if (!mounted) return;
+        final dialog = DialogRoute<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            icon: const Icon(Icons.location_on_outlined),
+            title: const Text('到活動附近了！'),
+            content: const Text(
+              '要開啟位置分享，讓同好更容易找到你嗎？你可以選擇分享對象與時間，僅保留最新位置，也能隨時停止。',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('暫時不要'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('設定分享'),
+              ),
+            ],
+          ),
+        );
+        final agreed = await Navigator.of(context).push(dialog);
+        await dialog.completed;
+        if (agreed == true && current()) {
+          _hasConfirmedLocationSharing = true;
+          await _shareLocation(event.id, dayIndex);
+        }
+      } catch (_) {
+        // Suggestions must never block the map or trigger a location upload.
+      } finally {
+        _checkingSharePrompt = false;
+      }
+    });
+  }
+
   Future<void> _shareLocation(String eventId, int dayIndex) async {
     if (_isSharing) return;
+    final sessionVersion = ref.read(apiClientProvider).sessionVersion;
     setState(() => _isSharing = true);
     try {
       final settings = await _showLocationSharingSheet();
       if (settings == null || !mounted) return;
+      var background = settings.background && !kIsWeb;
+      if (background) {
+        background = await ref.read(requestBackgroundSharingProvider)();
+        if (!mounted) return;
+      }
+      if (ref.read(apiClientProvider).sessionVersion != sessionVersion) return;
       final position = await _currentPosition();
       if (!await _confirmPositionForEvent(eventId, dayIndex, position)) return;
       await ensureLocationAccess(ref.read(localLocationSourceProvider));
+      if (!mounted ||
+          ref.read(apiClientProvider).sessionVersion != sessionVersion ||
+          _snapshotScope != '$eventId:$dayIndex') {
+        return;
+      }
+      _usingLiveLocation = true;
+      await _localLocation.stopAndWait();
+      if (!mounted ||
+          ref.read(apiClientProvider).sessionVersion != sessionVersion) {
+        return;
+      }
+      await _liveSharing.start(
+        LiveShare(
+          eventId: eventId,
+          dayIndex: dayIndex,
+          visibility: settings.visibility,
+          background: background,
+          duration: Duration(minutes: settings.expiresInMinutes),
+          expiresAt: DateTime.now().add(
+            Duration(minutes: settings.expiresInMinutes),
+          ),
+        ),
+        position,
+      );
       if (!mounted) return;
-      await ref
-          .read(locationRepositoryProvider)
-          .shareLocation(
-            eventId: eventId,
-            dayIndex: dayIndex,
-            latitude: position.latitude,
-            longitude: position.longitude,
-            visibility: settings.visibility,
-            expiresInMinutes: settings.expiresInMinutes,
-          );
-      if (!mounted) return;
-      ref.invalidate(sharedLocationsProvider(eventId));
+      ref.invalidate(sharedLocationsProvider);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已分享位置，${settings.expiresInMinutes} 分鐘後自動停止')),
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          margin: const EdgeInsets.fromLTRB(16, 0, 16, 140),
+          content: Text(
+            background
+                ? '已開啟即時分享，${settings.expiresInMinutes} 分鐘後自動停止'
+                : '已開啟前景分享；切換 App 時停止，最長 ${settings.expiresInMinutes} 分鐘',
+          ),
+        ),
       );
     } catch (error) {
       if (!mounted) return;
@@ -1565,6 +1893,10 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
       );
     } finally {
       if (mounted) {
+        if (_liveSharing.active == null) {
+          _usingLiveLocation = false;
+          unawaited(_resumeLocalAfterSharing());
+        }
         setState(() => _isSharing = false);
       }
     }
@@ -1572,8 +1904,12 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
 
   Future<void> _stopSharingLocation(String eventId) async {
     try {
-      await ref.read(locationRepositoryProvider).stopSharingLocation(eventId);
-      ref.invalidate(sharedLocationsProvider(eventId));
+      if (_liveSharing.active?.eventId == eventId) {
+        await _liveSharing.stop();
+      } else {
+        await ref.read(locationRepositoryProvider).stopSharingLocation(eventId);
+      }
+      ref.invalidate(sharedLocationsProvider);
       if (!mounted) return;
       ScaffoldMessenger.of(
         context,
@@ -1625,13 +1961,13 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
             longitude: position.longitude,
           );
       if (!mounted) return;
-      ref.invalidate(sharedLocationsProvider(eventId));
+      ref.invalidate(sharedLocationsProvider);
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(const SnackBar(content: Text('位置已更新，原分享範圍與到期時間不變')));
     } catch (error) {
       if (!mounted) return;
-      ref.invalidate(sharedLocationsProvider(eventId));
+      ref.invalidate(sharedLocationsProvider);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('更新位置失敗：${userFacingError(error)}'),
@@ -1663,7 +1999,11 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
     if (confirmed != true) return;
     setState(() => _isSharing = true);
     try {
-      await ref.read(locationRepositoryProvider).stopSharingLocation(eventId);
+      if (_liveSharing.active?.eventId == eventId) {
+        await _liveSharing.stop();
+      } else {
+        await ref.read(locationRepositoryProvider).stopSharingLocation(eventId);
+      }
       final profile = await ref
           .read(profileRepositoryProvider)
           .currentProfile();
@@ -1672,7 +2012,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
             .read(profileRepositoryProvider)
             .saveProfile(profile.copyWith(bookingVisibility: 'circle'));
       }
-      ref.invalidate(sharedLocationsProvider(eventId));
+      ref.invalidate(sharedLocationsProvider);
       ref.invalidate(eventsProvider);
       if (!mounted) return;
       ScaffoldMessenger.of(
@@ -1711,6 +2051,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
 
     var visibility = 'circle';
     var expiresInMinutes = 30;
+    var background = !kIsWeb;
     return showModalBottomSheet<_LocationShareSettings>(
       context: context,
       showDragHandle: true,
@@ -1730,8 +2071,8 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const CosSectionHeader(
-                          title: '分享位置',
-                          subtitle: '選擇看得到你的人，以及多久後自動停止分享',
+                          title: '即時分享位置',
+                          subtitle: '移動時自動更新；選擇分享對象與停止時間',
                           icon: Icons.share_location,
                         ),
                         const SizedBox(height: 14),
@@ -1785,10 +2126,27 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                           ],
                         ),
                         const SizedBox(height: 14),
+                        if (!kIsWeb)
+                          SwitchListTile.adaptive(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('離開 App 後繼續更新'),
+                            subtitle: const Text('需另行允許背景定位；拒絕時改為前景分享'),
+                            value: background,
+                            onChanged: (value) =>
+                                setSheetState(() => background = value),
+                          ),
+                        if (!kIsWeb && background)
+                          TextButton.icon(
+                            onPressed: Geolocator.openAppSettings,
+                            icon: const Icon(Icons.settings_outlined),
+                            label: const Text('背景定位設定'),
+                          ),
                         CosInfoTile(
                           icon: Icons.privacy_tip_outlined,
                           label: '安全提醒',
-                          value: '你可以隨時停止分享；封鎖的人看不到你的資料、預訂與位置。',
+                          value: kIsWeb
+                              ? '只在瀏覽器允許定位時更新；背景分頁可能暫停。可隨時關閉。'
+                              : '允許背景更新後，切換 App 或鎖定螢幕仍會更新給選定的對象。只保留最新位置，不記錄路線，可隨時關閉。',
                           color: scheme.tertiary,
                         ),
                         const SizedBox(height: 16),
@@ -1808,6 +2166,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                                   _LocationShareSettings(
                                     visibility: visibility,
                                     expiresInMinutes: expiresInMinutes,
+                                    background: background,
                                   ),
                                 ),
                                 icon: const Icon(Icons.share_location),
@@ -2723,6 +3082,9 @@ class _MapActionDock extends StatefulWidget {
     required this.activeMeetup,
     required this.isSharing,
     required this.mySharedLocation,
+    this.liveSharing = false,
+    this.liveBackground = false,
+    this.liveMessage,
     required this.onMeetup,
     required this.onShareLocation,
     required this.onUpdateLocation,
@@ -2736,6 +3098,9 @@ class _MapActionDock extends StatefulWidget {
   final MeetupPoint? activeMeetup;
   final bool isSharing;
   final SharedLocation? mySharedLocation;
+  final bool liveSharing;
+  final bool liveBackground;
+  final String? liveMessage;
   final VoidCallback? onMeetup;
   final VoidCallback? onShareLocation;
   final VoidCallback? onUpdateLocation;
@@ -2760,11 +3125,15 @@ class _MapActionDockState extends State<_MapActionDock> {
         ? '未分享'
         : _shareVisibilityLabel(sharingLocation.visibility);
     final expiryMinutes = sharingLocation?.minutesUntilExpiry(DateTime.now());
-    final sharingSubtitle = sharingLocation == null
-        ? '目前沒有公開你的現場位置。'
-        : expiryMinutes == null
-        ? '位置目前分享中，可隨時停止。'
-        : '位置分享中，約 $expiryMinutes 分鐘後自動停止。';
+    final sharingSubtitle =
+        widget.liveMessage ??
+        (widget.liveSharing
+            ? '即時更新中，約 ${expiryMinutes ?? 0} 分鐘後停止。'
+            : sharingLocation == null
+            ? '目前沒有公開你的現場位置。'
+            : expiryMinutes == null
+            ? '位置目前分享中，可隨時停止。'
+            : '位置分享中，約 $expiryMinutes 分鐘後自動停止。');
     return CosReveal(
       delay: const Duration(milliseconds: 110),
       offset: const Offset(0, 18),
@@ -2815,6 +3184,26 @@ class _MapActionDockState extends State<_MapActionDock> {
                           setState(() => _expanded = value),
                     ),
                     if (_expanded) ...[
+                      SwitchListTile.adaptive(
+                        title: const Text('即時分享位置'),
+                        subtitle: Text(
+                          widget.liveSharing
+                              ? (widget.liveBackground
+                                    ? '移動時自動更新，背景仍持續'
+                                    : '僅在 App 開啟時更新，離開即停止')
+                              : '關閉時不會自動更新位置',
+                        ),
+                        value: widget.liveSharing,
+                        onChanged: widget.isSharing
+                            ? null
+                            : (enabled) {
+                                if (enabled) {
+                                  widget.onShareLocation?.call();
+                                } else {
+                                  widget.onStopSharing?.call();
+                                }
+                              },
+                      ),
                       const SizedBox(height: 12),
                       LayoutBuilder(
                         builder: (context, constraints) {

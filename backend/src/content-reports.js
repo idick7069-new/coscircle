@@ -1,4 +1,5 @@
-import {createHash, timingSafeEqual} from 'node:crypto';
+import {validUserSession} from './user-sessions.js';
+import {createHash} from 'node:crypto';
 
 const reasons = new Set(['spam', 'harassment', 'sexual_content', 'hate', 'impersonation', 'privacy', 'other']);
 const statuses = new Set(['pending', 'reviewing', 'resolved', 'dismissed']);
@@ -177,9 +178,7 @@ async function requireReportAdmin(db, adminId, sessionToken, lock = false) {
   const [rows] = await db.execute(
     `SELECT id, session_token AS sessionToken FROM users WHERE id = ? AND is_admin = TRUE AND account_status = 'active'${lock ? ' FOR UPDATE' : ''}`, [adminId]);
   if (!rows.length) fail(403, 'admin_required');
-  const expected = Buffer.from(rows[0].sessionToken ?? '');
-  const actual = Buffer.from(sessionToken);
-  if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) fail(401, 'unauthorized');
+  if (!await validUserSession(db,{id:adminId,session_token:rows[0].sessionToken,account_status:'active'},sessionToken)) fail(401,'unauthorized');
 }
 
 export async function purgeExpiredReportEvidence(db) {

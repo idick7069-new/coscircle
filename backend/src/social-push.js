@@ -1,3 +1,4 @@
+import {pushSessionPredicate} from './user-sessions.js';
 // Notifications deliberately contain no post body or invitation introduction.
 export function createSocialPush(pool, send) {
   return async ({recipientId, actorId, type, postId, requestId}) => {
@@ -7,7 +8,7 @@ export function createSocialPush(pool, send) {
         JOIN users recipient ON recipient.id=t.user_id JOIN users actor ON actor.id=?
         WHERE t.user_id=? AND t.social_enabled=TRUE
           AND recipient.account_status='active' AND actor.account_status='active'
-          AND recipient.session_token IS NOT NULL AND recipient.session_expires_at>UTC_TIMESTAMP()
+          AND ${pushSessionPredicate('recipient')}
           AND (actor.is_test_account=FALSE OR recipient.is_test_account=TRUE OR recipient.is_admin=TRUE OR recipient.can_view_test_data=TRUE)
           AND NOT EXISTS(SELECT 1 FROM user_blocks b WHERE
             (b.blocker_user_id=actor.id AND b.blocked_user_id=recipient.id) OR

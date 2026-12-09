@@ -1,3 +1,4 @@
+import {validUserSession} from './user-sessions.js';
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { inTransaction } from "./db-transaction.js";
@@ -311,7 +312,7 @@ export function createAppleAuth(
         if (
           !u ||
           u.account_status !== "active" ||
-          u.session_token !== sessionToken
+          !await validUserSession(db,{...u,id:userId},sessionToken)
         )
           fail("authentication_required");
         const [[email]] = await db.execute(

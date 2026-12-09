@@ -31,6 +31,17 @@ grep -q '<base href="/app/">' "$staging/app/index.html"
 cp -a "$previous/." "$release/"
 rm -rf "$release/app"
 cp -a "$staging/app" "$release/app"
+if [[ -f /etc/coscircle/web-maps.json ]]; then
+  # Browser credential is intentionally public and restricted by referrer/API.
+  # Keep it out of Git/build archives and carry it into every future Web release.
+  python3 - /etc/coscircle/web-maps.json "$release/app/maps-config.json" <<'PY'
+import json,re,sys
+from pathlib import Path
+config=json.loads(Path(sys.argv[1]).read_text())
+assert re.fullmatch(r'AIza[\w-]+',config['apiKey'])
+p=Path(sys.argv[2]);p.write_text(json.dumps({'apiKey':config['apiKey']}));p.chmod(0o644)
+PY
+fi
 chmod -R a+rX "$release"
 [[ "$(readlink -f "$current")" == "$previous" && "$(readlink -f /opt/coscircle/api/current)" == "$api" ]] || exit 1
 if [[ -f /usr/local/lib/coscircle/precompress-public.py ]]; then

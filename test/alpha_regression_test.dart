@@ -159,7 +159,13 @@ class _FailingAdapter implements HttpClientAdapter {
         type: DioExceptionType.connectionError,
       );
     }
-    return ResponseBody.fromString('{}', status!);
+    return ResponseBody.fromString(
+      status == 401 ? '{"error":"authentication_required"}' : '{}',
+      status!,
+      headers: {
+        Headers.contentTypeHeader: [Headers.jsonContentType],
+      },
+    );
   }
 
   @override
