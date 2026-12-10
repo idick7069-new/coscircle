@@ -48,6 +48,38 @@ class FakeLocalSource implements LocalLocationSource {
 }
 
 void main() {
+  test(
+    'sharing reuses a recent local fix but still checks permission',
+    () async {
+      final source = FakeLocalSource();
+      final recent = fix(25);
+      expect(
+        await currentSharingPosition(source, recentPosition: recent),
+        same(recent),
+      );
+      expect(source.currentCalls, 0);
+      source.allowed = LocationPermission.denied;
+      await expectLater(
+        currentSharingPosition(source, recentPosition: recent),
+        throwsException,
+      );
+      expect(source.currentCalls, 0);
+    },
+  );
+  test('sharing requests a new fix when the cached position is old', () async {
+    final source = FakeLocalSource()..initial.complete(fix(26));
+    final stale = Position.fromMap({
+      ...fix(25).toJson(),
+      'timestamp': DateTime.now()
+          .subtract(const Duration(minutes: 1))
+          .millisecondsSinceEpoch,
+    });
+    expect(
+      (await currentSharingPosition(source, recentPosition: stale)).latitude,
+      26,
+    );
+    expect(source.currentCalls, 1);
+  });
   test('sharing rejects permission revoked while waiting for a fix', () async {
     final source = FakeLocalSource();
     final result = currentSharingPosition(source);

@@ -4,6 +4,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart';
 
+const webLocationTimeLimit = Duration(seconds: 45);
+const nativeLocationTimeLimit = Duration(seconds: 12);
+const sharingLocationTimeLimit = kIsWeb
+    ? webLocationTimeLimit
+    : nativeLocationTimeLimit;
+
 final localLocationSourceProvider = Provider<LocalLocationSource>(
   (ref) => DeviceLocationSource(),
 );
@@ -17,8 +23,9 @@ abstract class LocalLocationSource {
 }
 
 class DeviceLocationSource implements LocalLocationSource {
-  DeviceLocationSource({this.background = false});
+  DeviceLocationSource({this.background = false, this.isBrowser = kIsWeb});
   final bool background;
+  final bool isBrowser;
   static const _settings = LocationSettings(
     accuracy: LocationAccuracy.high,
     distanceFilter: 5,
@@ -32,18 +39,40 @@ class DeviceLocationSource implements LocalLocationSource {
   Future<LocationPermission> requestPermission() =>
       Geolocator.requestPermission();
   @override
-  Future<Position> current() => Geolocator.getCurrentPosition(
-    locationSettings: const LocationSettings(
-      accuracy: LocationAccuracy.high,
-      timeLimit: Duration(seconds: 12),
-    ),
-  );
+  Future<Position> current() {
+    if (isBrowser) {
+      // A temporary watch can be cancelled after a result or timeout. A browser
+      // getCurrentPosition request cannot be cancelled by a Dart Future timeout.
+      return Geolocator.getPositionStream(
+        locationSettings: currentSettings,
+      ).timeout(webLocationTimeLimit).first;
+    }
+    return Geolocator.getCurrentPosition(locationSettings: currentSettings);
+  }
+
+  LocationSettings get currentSettings => isBrowser
+      ? WebSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: webLocationTimeLimit,
+          maximumAge: const Duration(seconds: 10),
+        )
+      : const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: nativeLocationTimeLimit,
+        );
+
   @override
   Stream<Position> watch() =>
       Geolocator.getPositionStream(locationSettings: locationSettings);
 
   LocationSettings get locationSettings {
-    if (kIsWeb) return _settings;
+    if (isBrowser) {
+      return WebSettings(
+        accuracy: LocationAccuracy.high,
+        distanceFilter: 5,
+        maximumAge: const Duration(seconds: 10),
+      );
+    }
     if (defaultTargetPlatform == TargetPlatform.android && background) {
       return AndroidSettings(
         accuracy: LocationAccuracy.high,
@@ -92,9 +121,31 @@ Future<void> ensureLocationAccess(
   }
 }
 
-Future<Position> currentSharingPosition(LocalLocationSource source) async {
+Future<Position> currentSharingPosition(
+  LocalLocationSource source, {
+  Position? recentPosition,
+  Duration timeLimit = sharingLocationTimeLimit,
+}) async {
   await ensureLocationAccess(source, requestPermission: true);
-  final position = await source.current();
+  final now = DateTime.now();
+  final fresh =
+      recentPosition != null &&
+      recentPosition.timestamp.isAfter(
+        now.subtract(const Duration(seconds: 10)),
+      ) &&
+      !recentPosition.timestamp.isAfter(now.add(const Duration(seconds: 5))) &&
+      recentPosition.latitude.isFinite &&
+      recentPosition.longitude.isFinite &&
+      recentPosition.latitude.abs() <= 90 &&
+      recentPosition.longitude.abs() <= 180;
+  Position position;
+  try {
+    position = fresh
+        ? recentPosition
+        : await source.current().timeout(timeLimit);
+  } on TimeoutException {
+    throw Exception('定位服務未及時回傳位置。若已允許網站定位，請確認系統定位服務可用，或稍後重試');
+  }
   await ensureLocationAccess(source);
   if (!position.latitude.isFinite ||
       !position.longitude.isFinite ||

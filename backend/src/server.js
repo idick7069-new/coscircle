@@ -1,3 +1,4 @@
+import {registerWalkingRoutes} from './walking-routes.js';
 import {registerLocationSync} from './location-sync.js';
 import {userSessionTableSql,migrateLegacySessions,issueUserSession,findSessionUser,revokeUserSession,pushSessionPredicate,sessionMediaViewer} from './user-sessions.js';
 import {createHealthHandler} from './health.js';
@@ -2040,6 +2041,7 @@ app.get('/api/events/:eventId/venue-location', async (req, res, next) => {
 });
 
 registerLocationSync(app,pool);
+registerWalkingRoutes(app,pool,resolveEventDayIndex);
 app.get('/api/events/:eventId/locations', async (req, res, next) => {
   try {
     const [rows] = await pool.execute(

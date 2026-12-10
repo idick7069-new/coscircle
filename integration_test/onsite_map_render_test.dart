@@ -1,3 +1,9 @@
+import 'package:coscircle/core/repositories/walking_route_repository.dart';
+import 'package:coscircle/core/repositories/profile_repository.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:coscircle/core/providers/theme_mode_provider.dart';
+import 'package:coscircle/core/models/shared_location.dart';
+import 'package:coscircle/core/models/meetup_point.dart';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -34,10 +40,42 @@ class _FixtureLocation implements LocalLocationSource {
   Future<LocationPermission> requestPermission() async =>
       allowed ? LocationPermission.whileInUse : LocationPermission.denied;
   @override
-  Future<Position> current() =>
-      throw StateError('Device GPS is not part of this isolated map fixture');
+  Future<Position> current() => Future.value(
+    Position(
+      latitude: 25.0334,
+      longitude: 121.5635,
+      timestamp: DateTime.now(),
+      accuracy: 10,
+      altitude: 0,
+      altitudeAccuracy: 0,
+      heading: 0,
+      headingAccuracy: 0,
+      speed: 0,
+      speedAccuracy: 0,
+    ),
+  );
   @override
   Stream<Position> watch() => const Stream<Position>.empty();
+}
+
+class _FixtureRoutes extends WalkingRouteRepository {
+  _FixtureRoutes(super.api);
+  @override
+  Future<WalkingRoute> fetch(
+    WalkingTarget target,
+    LatLng origin,
+    ApiSession session,
+  ) async => WalkingRoute(
+    points: const [
+      LatLng(25.0334, 121.5635),
+      LatLng(25.0334, 121.5630),
+      LatLng(25.0339, 121.5630),
+    ],
+    distanceMeters: 106,
+    durationSeconds: 90,
+    destination: const LatLng(25.0339, 121.5630),
+    warnings: const [],
+  );
 }
 
 class _TracingMaps extends GoogleMapsFlutterAndroid {
@@ -108,37 +146,82 @@ void main() {
       joinedDayIndexes: const [1],
     );
     final location = _FixtureLocation();
+    final fixtureApi = ApiClient(baseUrl: 'https://coscircle.app/api')
+      ..setAuthToken('synthetic-map-fixture');
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
-          apiClientProvider.overrideWithValue(
-            ApiClient(baseUrl: 'https://coscircle.app/api'),
+          apiClientProvider.overrideWithValue(fixtureApi),
+          walkingRouteRepositoryProvider.overrideWithValue(
+            _FixtureRoutes(fixtureApi),
+          ),
+          profileRepositoryProvider.overrideWithValue(
+            InMemoryProfileRepository(),
           ),
           eventsProvider.overrideWith((ref) async => [event]),
           circlesProvider.overrideWith((ref) async => <CircleGroup>[]),
-          sharedLocationsProvider.overrideWith((ref, id) async => []),
-          meetupPointsProvider.overrideWith((ref, id) async => []),
+          sharedLocationsProvider.overrideWith(
+            (ref, id) async => [
+              if (const bool.fromEnvironment('MAP_PROBE_THEMES'))
+                SharedLocation(
+                  userId: 'demo-peer',
+                  nickname: '同好示意',
+                  role: 'coser',
+                  latitude: 25.0342,
+                  longitude: 121.5638,
+                  sharedAt: DateTime.now(),
+                  avatarUrl:
+                      'https://coscircle.app/app/assets/assets/mimi/cute-v1/portrait.png',
+                  isCircleMember: true,
+                ),
+            ],
+          ),
+          meetupPointsProvider.overrideWith(
+            (ref, id) async => [
+              if (const bool.fromEnvironment('MAP_PROBE_THEMES'))
+                MeetupPoint(
+                  id: 'demo-meetup',
+                  eventId: event.id,
+                  circleId: 'demo-circle',
+                  circleName: '集合示意',
+                  creatorUserId: 'demo',
+                  creatorNickname: '測試',
+                  latitude: 25.0339,
+                  longitude: 121.5630,
+                  description: '僅測試圖示',
+                  meetAt: DateTime.now().add(const Duration(hours: 2)),
+                  createdAt: DateTime.now(),
+                  isMine: true,
+                ),
+            ],
+          ),
           recognitionRequestsProvider.overrideWith((ref, id) async => []),
           localLocationSourceProvider.overrideWithValue(location),
         ],
-        child: MaterialApp(
-          theme: AppTheme.dark,
-          home: StatefulBuilder(
-            builder: (context, setState) {
-              update = setState;
-              return Scaffold(
-                body: IndexedStack(
-                  index: visible ? 1 : 0,
-                  children: [
-                    const Center(child: Text('動態測試頁')),
-                    TickerMode(
-                      enabled: visible,
-                      child: CurrentEventPage(isVisible: visible),
-                    ),
-                  ],
-                ),
-              );
+        child: Consumer(
+          builder: (context, ref, _) => MaterialApp(
+            theme: switch (ref.watch(appThemeModeProvider)) {
+              CosCircleThemeMode.neonDark => AppTheme.dark,
+              CosCircleThemeMode.morandiLight => AppTheme.morandi,
+              CosCircleThemeMode.whitePixel => AppTheme.whitePixel,
             },
+            home: StatefulBuilder(
+              builder: (context, setState) {
+                update = setState;
+                return Scaffold(
+                  body: IndexedStack(
+                    index: visible ? 1 : 0,
+                    children: [
+                      const Center(child: Text('動態測試頁')),
+                      TickerMode(
+                        enabled: visible,
+                        child: CurrentEventPage(isVisible: visible),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
           ),
         ),
       ),
@@ -155,7 +238,15 @@ void main() {
         await frames(1);
       }
       expect(platform.ready, isNotEmpty, reason: 'No native map became ready');
-      await frames(12);
+      await frames(const bool.fromEnvironment('MAP_PROBE_THEMES') ? 6 : 12);
+      if (const bool.fromEnvironment('MAP_PROBE_THEMES') &&
+          ['initial', 'cool', 'daylight'].contains(stage)) {
+        expect(
+          tester.widget<GoogleMap>(find.byType(GoogleMap)).polylines.length,
+          1,
+          reason: 'Theme change must retain the route at $stage',
+        );
+      }
       final bytes = await maps.GoogleMapsFlutterPlatform.instance
           .takeSnapshot(mapId: platform.ready.last)
           .timeout(const Duration(seconds: 10));
@@ -190,7 +281,7 @@ void main() {
       );
       await File('${directory.path}/map-probe-stage.txt').writeAsString(stage);
       // Allow the host to capture the real composed screen without altering its surface.
-      await frames(8);
+      await frames(const bool.fromEnvironment('MAP_PROBE_THEMES') ? 3 : 8);
       expect(
         platform.initialized.length,
         1,
@@ -211,9 +302,46 @@ void main() {
     await frames(2);
     expect(platform.built, isEmpty, reason: 'Permission must gate the map');
     expect(find.text('先開啟定位，開始使用現場'), findsOneWidget);
+    if (find.text('暫時不要').evaluate().isNotEmpty) {
+      await tester.tap(find.text('暫時不要'));
+      await frames(2);
+    }
     location.allowed = true;
     await tester.tap(find.text('允許定位'));
+    if (const bool.fromEnvironment('MAP_PROBE_THEMES')) {
+      await frames(8);
+      if (find.text('暫時不要').evaluate().isNotEmpty) {
+        await tester.tap(find.text('暫時不要'));
+        await frames(2);
+      }
+      final map = tester.widget<GoogleMap>(find.byType(GoogleMap));
+      map.markers
+          .firstWhere((m) => m.markerId.value == 'meetup-demo-meetup')
+          .onTap!();
+      await frames(2);
+      await tester.tap(find.text('導航').last);
+      await frames(2);
+      await tester.tap(find.text('查看路線'));
+      await frames(3);
+      expect(
+        tester.widget<GoogleMap>(find.byType(GoogleMap)).polylines.length,
+        1,
+      );
+    }
     await probe('initial');
+    if (const bool.fromEnvironment('MAP_PROBE_THEMES')) {
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(CurrentEventPage)),
+      );
+      await container
+          .read(appThemeModeProvider.notifier)
+          .setMode(CosCircleThemeMode.morandiLight);
+      await probe('cool');
+      await container
+          .read(appThemeModeProvider.notifier)
+          .setMode(CosCircleThemeMode.whitePixel);
+      await probe('daylight');
+    }
     update(() => visible = false);
     await frames(2);
     update(() => visible = true);

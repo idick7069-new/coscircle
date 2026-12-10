@@ -14,6 +14,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--device', required=True)
 parser.add_argument('--output', required=True)
 parser.add_argument('--hybrid', action='store_true')
+parser.add_argument('--themes', action='store_true', help='Exercise all three themes and pixel markers')
 args = parser.parse_args()
 if not args.device.startswith('emulator-'):
     parser.error('Use a dedicated emulator; this runner installs a test entry point.')
@@ -27,7 +28,12 @@ command = [str(root.parent / 'flutter/bin/flutter'), 'test',
            'integration_test/onsite_map_render_test.dart', '-d', args.device,
            '--dart-define=API_BASE_URL=https://coscircle.app/api',
            '--dart-define=MAP_PROBE_HYBRID=' + str(args.hybrid).lower(),
+           '--dart-define=MAP_PROBE_THEMES=' + str(args.themes).lower(),
            '--reporter', 'expanded']
+# A previous run's stage file must never count as evidence for this run.
+subprocess.run(adb + ['shell', 'run-as', 'com.hikakineame.coscircle', 'rm', '-f',
+                      'app_flutter/map-probe-stage.txt'], capture_output=True, timeout=15)
+expected_stages = {'initial', 'tab-return', 'resume'} | ({'cool', 'daylight'} if args.themes else set())
 captured = set()
 screen_stats = {}
 backgrounded = False
@@ -40,7 +46,7 @@ with (output / 'run.log').open('w') as log:
             state = subprocess.run(adb + ['shell', 'run-as', 'com.hikakineame.coscircle',
                                          'cat', 'app_flutter/map-probe-stage.txt'],
                                    capture_output=True, text=True, timeout=15).stdout.strip()
-            if state in ('initial', 'tab-return', 'resume') and state not in captured:
+            if state in expected_stages and state not in captured:
                 screen = subprocess.check_output(adb + ['exec-out', 'screencap', '-p'], timeout=15)
                 native = subprocess.check_output(adb + ['exec-out', 'run-as', 'com.hikakineame.coscircle',
                                                         'cat', f'app_flutter/map-probe-{state}.png'], timeout=15)
@@ -69,10 +75,10 @@ with (output / 'run.log').open('w') as log:
         result = {'hybrid':args.hybrid,'exitCode':process.returncode,
                   'captured':sorted(captured),'realActivityResume':backgrounded,
                   'screenStats':screen_stats,
-                  'screensNotBlank':len(screen_stats)==3 and all(v['dominantFraction']<.98 for v in screen_stats.values())}
+                  'screensNotBlank':len(screen_stats)==len(expected_stages) and all(v['dominantFraction']<.98 for v in screen_stats.values())}
         (output / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
         print(json.dumps(result), flush=True)
-        if process.returncode or len(captured) != 3 or not backgrounded or not result['screensNotBlank']:
+        if process.returncode or captured != expected_stages or not backgrounded or not result['screensNotBlank']:
             raise SystemExit(1)
     finally:
         if process.poll() is None:

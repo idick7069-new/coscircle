@@ -1,20 +1,23 @@
 import '../../../shared/widgets/photo_preview.dart';
 import 'dart:async';
-import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:intl/intl.dart';
-import 'package:url_launcher/url_launcher.dart';
+import '../../../core/repositories/walking_route_repository.dart';
+import 'map_heading.dart';
+import 'walking_navigation.dart';
+import 'widgets/walking_route_panel.dart';
 
 import '../../../core/models/circle.dart';
-import '../../../core/theme/app_theme.dart';
+import '../../../core/providers/theme_mode_provider.dart';
+import 'pixel_map_visuals.dart';
 import '../../../core/api/api_client.dart';
 import '../../../core/models/event.dart';
 import '../../../core/models/venue_location.dart';
@@ -23,7 +26,8 @@ import 'widgets/location_distance_confirmation.dart';
 import 'meetup_form_values.dart';
 import 'local_map_location.dart';
 import 'live_location_sharing.dart';
-import 'nearby_share_prompt.dart';
+import 'widgets/background_location_disclosure.dart';
+import 'event_share_prompt.dart';
 import 'web_maps.dart';
 import '../../../core/models/event_day_item.dart';
 import '../../../core/models/meetup_point.dart';
@@ -139,11 +143,22 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
     with WidgetsBindingObserver {
   static const _defaultPosition = LatLng(25.033964, 121.564468);
   LocationFilter _filter = LocationFilter.all;
+  late final MapHeading _heading;
+  double _mapZoom = 17;
+  double _mapBearing = 0;
+  WalkingTarget? _walkingTarget;
+  WalkingRoute? _walkingRoute;
+  ApiSession? _walkingSession;
+  DateTime? _walkingCalculatedAt;
+  bool _loadingRoute = false;
+  String? _routeIssue;
+  int _routeGeneration = 0;
+  bool _routeDisclosureAccepted = false;
   bool _isSharing = false;
+  String? _sharingProgress;
   bool _checkingSharePrompt = false;
   DateTime? _sharePromptCheckedAt;
-  final _sharePromptGate = NearbySharePromptGate();
-  final _promptVenues = <String, VenueLocation?>{};
+  final _sharePromptGate = EventSharePromptGate();
   bool _preparingMeetup = false;
   late final LocalMapLocation _localLocation;
   bool _askedLocalPermission = false;
@@ -167,9 +182,11 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
   @override
   void initState() {
     super.initState();
+    _heading = ref.read(mapHeadingFactoryProvider)();
     WidgetsBinding.instance.addObserver(this);
     _localLocation = LocalMapLocation(ref.read(localLocationSourceProvider));
     _localLocation.addListener(_onLocalLocationChanged);
+    _heading.addListener(_onHeadingChanged);
     _liveSharing = ref.read(liveLocationSharingProvider);
     _liveSharing.addListener(_onLiveSharingChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -183,6 +200,8 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
     if (!widget.isVisible ||
         (state != null && state != AppLifecycleState.resumed)) {
       _localLocation.stop();
+      _heading.stop();
+      _clearWalkingRoute();
       if (mounted) setState(() {});
       return;
     }
@@ -229,6 +248,10 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
     if (mounted) _syncLocalLocation();
   }
 
+  void _onHeadingChanged() {
+    if (mounted) setState(() {});
+  }
+
   void _onLocalLocationChanged() {
     if (!mounted) return;
     setState(() {
@@ -236,6 +259,16 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
       if (_localLocation.issue != null) _needsLocationPermission = true;
     });
     final position = _localLocation.position;
+    if (_localLocation.enabled &&
+        widget.isVisible &&
+        (WidgetsBinding.instance.lifecycleState == null ||
+            WidgetsBinding.instance.lifecycleState ==
+                AppLifecycleState.resumed)) {
+      _heading.start();
+      _heading.acceptPosition(position);
+    } else {
+      _heading.stop();
+    }
     if (position != null &&
         !_centeredOnLocalPosition &&
         _mapController != null) {
@@ -296,6 +329,9 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
   @override
   void dispose() {
     _refreshTimer?.cancel();
+    _clearWalkingRoute();
+    _heading.removeListener(_onHeadingChanged);
+    _heading.dispose();
     _liveSharing.removeListener(_onLiveSharingChanged);
     _localLocation.removeListener(_onLocalLocationChanged);
     _localLocation.dispose();
@@ -343,6 +379,9 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
 
   @override
   Widget build(BuildContext context) {
+    final mode = ref.watch(appThemeModeProvider);
+    final palette = PixelMapPalette.forMode(mode);
+    final mapIcons = ref.watch(pixelMapIconsProvider(mode)).value;
     final events = ref.watch(eventsProvider);
     final eventItems = events.whenOrNull(data: (items) => items);
     final switchTargets = _currentEventTargets(eventItems);
@@ -370,7 +409,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
             sharedLocationsProvider((event.id, dayIndex, _filter.name)),
           );
     if (event != null && locations.hasValue) {
-      _scheduleNearbySharePrompt(event, dayIndex, locations.value!);
+      _scheduleEventSharePrompt(event, dayIndex, locations.value!);
     }
     final meetups = event == null
         ? const AsyncData(<MeetupPoint>[])
@@ -395,11 +434,18 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                   children: [
                     const Icon(Icons.location_on_outlined, size: 40),
                     const SizedBox(height: 16),
-                    const Text('先開啟定位，開始使用現場', textAlign: TextAlign.center),
+                    Text(
+                      issue == LocalLocationIssue.unavailable
+                          ? '暫時無法取得位置'
+                          : '先開啟定位，開始使用現場',
+                      textAlign: TextAlign.center,
+                    ),
                     const SizedBox(height: 8),
                     Text(
                       issue == LocalLocationIssue.serviceDisabled
-                          ? '請開啟手機定位服務，才能查看自己的位置與使用現場功能。'
+                          ? '請開啟裝置定位服務，才能查看自己的位置與使用現場功能。'
+                          : issue == LocalLocationIssue.unavailable
+                          ? '若已允許網站定位，請確認系統定位服務可用，並保持這個分頁開啟後重試。'
                           : '定位用來顯示你的位置。只有開啟「即時分享位置」後，選定的對象才看得到你。',
                       textAlign: TextAlign.center,
                     ),
@@ -428,6 +474,8 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                           issue == LocalLocationIssue.deniedForever ||
                                   issue == LocalLocationIssue.serviceDisabled
                               ? '開啟設定'
+                              : issue == LocalLocationIssue.unavailable
+                              ? '重新取得位置'
                               : '允許定位',
                         ),
                       ),
@@ -507,13 +555,60 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
               dismissed: _dismissedRecognitions,
             );
             final activeMeetup = _activeMeetup(meetupItems);
+            final destination = _walkingTarget == null
+                ? null
+                : visibleWalkingDestination(
+                    _walkingTarget!,
+                    _filtered(dayLocations),
+                    meetups.value ?? const [],
+                    DateTime.now(),
+                  );
+            final routeAllowed =
+                widget.isVisible &&
+                _walkingSession?.isActive == true &&
+                destination != null &&
+                !locations.hasError &&
+                !meetups.hasError &&
+                (_walkingCalculatedAt == null ||
+                    DateTime.now().difference(_walkingCalculatedAt!) <
+                        const Duration(minutes: 15));
+            final routeMoved =
+                _walkingRoute != null &&
+                destination != null &&
+                Geolocator.distanceBetween(
+                      destination.latitude,
+                      destination.longitude,
+                      _walkingRoute!.destination.latitude,
+                      _walkingRoute!.destination.longitude,
+                    ) >
+                    10;
+            final visibleRoute = routeAllowed && !routeMoved
+                ? _walkingRoute
+                : null;
+            if (_walkingTarget != null &&
+                (!routeAllowed || routeMoved) &&
+                !_loadingRoute) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) setState(_clearWalkingRoute);
+              });
+            }
+            final direction = widget.isVisible && _localLocation.enabled
+                ? _heading.degrees
+                : null;
             return Stack(
               children: [
                 if (mapSdk.value == true)
                   GoogleMap(
-                    style: Theme.of(context).brightness == Brightness.dark
-                        ? AppTheme.pixelMapStyle
-                        : null,
+                    style: palette.style,
+                    // Keep provider attribution above the floating radar panel.
+                    padding: EdgeInsets.fromLTRB(
+                      12,
+                      _walkingTarget == null
+                          ? 86
+                          : 86 + MediaQuery.sizeOf(context).height * 0.30,
+                      12,
+                      100,
+                    ),
                     initialCameraPosition: CameraPosition(
                       target: _localLocation.position == null
                           ? _initialPosition
@@ -526,11 +621,55 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                     onMapCreated: (controller) {
                       _mapController = controller;
                       _centeredOnLocalPosition = false;
-                      _onLocalLocationChanged();
+                      if (visibleRoute != null) {
+                        _centeredOnLocalPosition = true;
+                        unawaited(_fitWalkingRoute(visibleRoute));
+                      } else {
+                        _onLocalLocationChanged();
+                      }
+                    },
+                    onCameraMove: (camera) {
+                      if ((camera.zoom - _mapZoom).abs() > 0.05 ||
+                          (camera.bearing - _mapBearing).abs() > 0.5) {
+                        setState(() {
+                          _mapZoom = camera.zoom;
+                          _mapBearing = camera.bearing;
+                        });
+                      }
                     },
                     myLocationButtonEnabled: false,
-                    myLocationEnabled:
-                        !kIsWeb && widget.isVisible && _localLocation.enabled,
+                    myLocationEnabled: false,
+                    polylines: {
+                      if (visibleRoute != null)
+                        Polyline(
+                          polylineId: const PolylineId('walking-route'),
+                          points: visibleRoute.points,
+                          color: palette.primary,
+                          width: 6,
+                          zIndex: 20,
+                        ),
+                    },
+                    polygons: {
+                      if (direction != null && _localLocation.position != null)
+                        Polygon(
+                          polygonId: const PolygonId('private-direction'),
+                          points: directionFan(
+                            LatLng(
+                              _localLocation.position!.latitude,
+                              _localLocation.position!.longitude,
+                            ),
+                            direction,
+                            zoom: _mapZoom,
+                            halfAngle: _heading.fanHalfAngle,
+                          ),
+                          fillColor: palette.primary.withValues(
+                            alpha: _heading.approximate ? 0.12 : 0.18,
+                          ),
+                          strokeColor: Colors.transparent,
+                          strokeWidth: 0,
+                          zIndex: 999,
+                        ),
+                    },
                     circles: {
                       if (widget.isVisible && _localLocation.position != null)
                         Circle(
@@ -540,8 +679,8 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                             _localLocation.position!.longitude,
                           ),
                           radius: 5,
-                          fillColor: Colors.blue,
-                          strokeColor: Colors.white,
+                          fillColor: palette.primary,
+                          strokeColor: palette.panel,
                           strokeWidth: 2,
                           zIndex: 1000,
                         ),
@@ -552,7 +691,12 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                         context,
                       ).showSnackBar(const SnackBar(content: Text('已放置集合點草稿')));
                     },
-                    markers: _markersFor(dayLocations, meetupItems, eventId),
+                    markers: _markersFor(
+                      dayLocations,
+                      meetupItems,
+                      eventId,
+                      mapIcons,
+                    ),
                   ),
                 if (mapSdk.value != true)
                   Center(
@@ -598,10 +742,34 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                     onFilterChanged: (value) => setState(() => _filter = value),
                     onRefresh: _refreshCurrentEventData,
                     localLocationEnabled: _localLocation.enabled,
+                    heading: direction,
+                    mapBearing: _mapBearing,
+                    headingLabel: _heading.label,
                     onMyLocation: _showMyLocalPosition,
                   ),
                 ),
-                if (noticeRecognition != null)
+                if (_walkingTarget != null)
+                  Positioned(
+                    left: 16,
+                    right: 16,
+                    top: 86,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: MediaQuery.sizeOf(context).height * 0.30,
+                      ),
+                      child: SingleChildScrollView(
+                        child: WalkingRoutePanel(
+                          label: _walkingTarget!.label,
+                          route: visibleRoute,
+                          loading: _loadingRoute,
+                          issue: _routeIssue,
+                          onRefresh: () => _navigateTo(_walkingTarget!),
+                          onClose: () => setState(_clearWalkingRoute),
+                        ),
+                      ),
+                    ),
+                  )
+                else if (noticeRecognition != null)
                   Positioned(
                     left: 16,
                     right: 16,
@@ -628,10 +796,8 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                     top: 86,
                     child: MeetupNoticeCard(
                       meetup: activeMeetup,
-                      onNavigate: () => _navigateTo(
-                        activeMeetup.latitude,
-                        activeMeetup.longitude,
-                      ),
+                      onNavigate: () =>
+                          _navigateTo(_meetupTarget(activeMeetup)),
                       onEdit: activeMeetup.isMine && circleItems.isNotEmpty
                           ? () => _showMeetupSheet(
                               eventId,
@@ -692,6 +858,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                       totalCount: dayLocations.length,
                       activeMeetup: activeMeetup,
                       isSharing: _isSharing,
+                      pendingMessage: _sharingProgress,
                       mySharedLocation: mySharedLocation,
                       liveSharing:
                           _liveSharing.active?.eventId == eventId &&
@@ -768,8 +935,10 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
   }
 
   void _resetEventScopedState() {
+    _clearWalkingRoute();
     _draftMeetupPosition = null;
     _meetupSnapshot = MeetupSnapshot();
+    _sharePromptCheckedAt = null;
   }
 
   CurrentEventTarget? get _effectiveTarget {
@@ -785,14 +954,16 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
       final version = api.sessionVersion;
       final scope = _snapshotScope;
       unawaited(
-        LocalNotificationService.instance.showMeetupChanged(
-          message,
-          canDeliver: () =>
-              mounted &&
-              widget.isVisible &&
-              api.sessionVersion == version &&
-              _snapshotScope == scope,
-        ),
+        LocalNotificationService.instance
+            .showMeetupChanged(
+              message,
+              canDeliver: () =>
+                  mounted &&
+                  widget.isVisible &&
+                  api.sessionVersion == version &&
+                  _snapshotScope == scope,
+            )
+            .catchError((Object _) {}),
       );
     }
   }
@@ -823,36 +994,47 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
     List<SharedLocation> items,
     List<MeetupPoint> meetups,
     String? eventId,
+    PixelMapIcons? icons,
   ) {
-    final locationMarkers = _filtered(items).map((location) {
-      final markerIconKey = _markerIconKey(location);
-      return Marker(
-        markerId: MarkerId('user-${location.userId}'),
-        position: LatLng(location.latitude, location.longitude),
-        icon:
-            _markerIcons[markerIconKey] ??
-            BitmapDescriptor.defaultMarkerWithHue(
-              location.isMe
-                  ? BitmapDescriptor.hueAzure
-                  : BitmapDescriptor.hueRose,
+    final local = widget.isVisible ? _localLocation.position : null;
+    final locationMarkers = _filtered(items)
+        .where((location) => !location.isMe || local == null)
+        .map((location) {
+          final markerIconKey = _markerIconKey(location);
+          return Marker(
+            markerId: MarkerId('user-${location.userId}'),
+            anchor: const Offset(0.5, 0.9),
+            position: LatLng(location.latitude, location.longitude),
+            icon:
+                _markerIcons[markerIconKey] ??
+                (location.isMe ? icons?.self : icons?.peer) ??
+                BitmapDescriptor.defaultMarkerWithHue(
+                  location.isMe
+                      ? BitmapDescriptor.hueAzure
+                      : BitmapDescriptor.hueRose,
+                ),
+            infoWindow: InfoWindow(
+              title: location.isMe
+                  ? '我：${location.nickname}'
+                  : location.nickname,
+              snippet:
+                  '${location.isCircleMember ? '小圈圈成員 · ' : ''}${_roleText(location)} · ${_elapsedText(location)}',
             ),
-        infoWindow: InfoWindow(
-          title: location.isMe ? '我：${location.nickname}' : location.nickname,
-          snippet:
-              '${location.isCircleMember ? '小圈圈成員 · ' : ''}${_roleText(location)} · ${_elapsedText(location)}',
-        ),
-        onTap: () {
-          if (eventId != null) {
-            _showLocationSheet(location, eventId);
-          }
-        },
-      );
-    });
+            onTap: () {
+              if (eventId != null) {
+                _showLocationSheet(location, eventId);
+              }
+            },
+          );
+        });
     final meetupMarkers = meetups.map((meetup) {
       return Marker(
         markerId: MarkerId('meetup-${meetup.id}'),
+        anchor: const Offset(0.5, 0.9),
         position: LatLng(meetup.latitude, meetup.longitude),
-        icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueOrange),
+        icon:
+            icons?.meeting ??
+            BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueOrange),
         infoWindow: InfoWindow(
           title: '集合：${meetup.circleName}',
           snippet:
@@ -863,7 +1045,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
             ? (position) => _updateMeetupPosition(eventId, meetup, position)
             : null,
         onTap: () => eventId == null
-            ? _navigateTo(meetup.latitude, meetup.longitude)
+            ? _navigateTo(_meetupTarget(meetup))
             : _showMeetupDetailSheet(eventId, meetup),
       );
     });
@@ -872,17 +1054,49 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
         : [
             Marker(
               markerId: const MarkerId('meetup-draft'),
+              anchor: const Offset(0.5, 0.9),
               position: _draftMeetupPosition!,
-              icon: BitmapDescriptor.defaultMarkerWithHue(
-                BitmapDescriptor.hueYellow,
-              ),
+              icon:
+                  icons?.draft ??
+                  BitmapDescriptor.defaultMarkerWithHue(
+                    BitmapDescriptor.hueYellow,
+                  ),
               draggable: true,
               onDragEnd: (position) =>
                   setState(() => _draftMeetupPosition = position),
               infoWindow: const InfoWindow(title: '集合點草稿'),
             ),
           ];
-    return {...locationMarkers, ...meetupMarkers, ...draftMarker};
+    final mine = items.where((item) => item.isMe).firstOrNull;
+    return {
+      ...locationMarkers,
+      ...meetupMarkers,
+      ...draftMarker,
+      if (local != null)
+        Marker(
+          markerId: const MarkerId('local-device-avatar'),
+          anchor: const Offset(0.5, 0.9),
+          position: LatLng(local.latitude, local.longitude),
+          icon:
+              (mine == null ? null : _markerIcons[_markerIconKey(mine)]) ??
+              icons?.self ??
+              BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueAzure),
+          zIndexInt: 1000,
+          infoWindow: InfoWindow(
+            title: '我的即時位置',
+            snippet:
+                mine != null ||
+                    (_liveSharing.active != null &&
+                        _snapshotScope ==
+                            '${_liveSharing.active!.eventId}:${_liveSharing.active!.dayIndex}')
+                ? '分享中 · 可隨時停止'
+                : '僅自己可見 · 尚未分享',
+          ),
+          onTap: mine != null && eventId != null
+              ? () => _showLocationSheet(mine, eventId)
+              : null,
+        ),
+    };
   }
 
   List<SharedLocation> _filtered(List<SharedLocation> items) {
@@ -898,154 +1112,56 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
   }
 
   void _warmMarkerIcons(List<SharedLocation> items) {
+    final keys = items.map(_markerIconKey).toSet();
+    _markerIcons.removeWhere((key, _) => !keys.contains(key));
     for (final location in items) {
-      final markerIconKey = _markerIconKey(location);
-      if (_markerIcons.containsKey(markerIconKey) ||
-          _loadingMarkerIcons.contains(markerIconKey)) {
+      final key = _markerIconKey(location);
+      if (_markerIcons.containsKey(key) || _loadingMarkerIcons.contains(key)) {
         continue;
       }
-      _loadingMarkerIcons.add(markerIconKey);
-      _buildAvatarMarker(location).then((icon) {
-        if (!mounted) return;
-        setState(() {
-          _markerIcons[markerIconKey] = icon;
-          _loadingMarkerIcons.remove(markerIconKey);
-        });
-      });
+      final palette = PixelMapPalette.forMode(ref.read(appThemeModeProvider));
+      final session = ref.read(apiClientProvider).sessionVersion;
+      _loadingMarkerIcons.add(key);
+      _buildAvatarMarker(location, palette)
+          .then((icon) {
+            if (!mounted) return;
+            _loadingMarkerIcons.remove(key);
+            // Old theme/session completions must never repopulate the current map.
+            if (session != ref.read(apiClientProvider).sessionVersion ||
+                key != _markerIconKey(location)) {
+              return;
+            }
+            setState(() => _markerIcons[key] = icon);
+          })
+          .catchError((Object _) {
+            _loadingMarkerIcons.remove(key);
+            // The generic pixel icon remains usable if decoding fails.
+          });
     }
   }
 
-  String _markerIconKey(SharedLocation location) {
-    return '${location.userId}:${location.avatarUrl}:${location.isMe}:${location.isFollowed}:${location.isCircleMember}:${location.role}';
-  }
+  String _markerIconKey(SharedLocation location) =>
+      '${ref.read(appThemeModeProvider).name}:${ref.read(apiClientProvider).sessionVersion}:'
+      '${location.userId}:${location.nickname}:${location.avatarUrl}:${location.isMe}:${location.isCircleMember}';
 
-  Future<BitmapDescriptor> _buildAvatarMarker(SharedLocation location) async {
-    final bytes = await _avatarMarkerBytes(location);
-    return BitmapDescriptor.bytes(bytes, width: 54, height: 66);
-  }
-
-  Future<Uint8List> _avatarMarkerBytes(SharedLocation location) async {
-    const width = 108.0;
-    const height = 132.0;
-    const avatarSize = 84.0;
-    final recorder = ui.PictureRecorder();
-    final canvas = Canvas(recorder);
-    final paint = Paint()..isAntiAlias = true;
-    final center = Offset(width / 2, avatarSize / 2 + 8);
-    final scheme = Theme.of(context).colorScheme;
-    final color = location.isCircleMember
-        ? scheme.tertiary
-        : participantRoleColorForScheme(location.role, scheme);
-    final placeholderColor = scheme.primaryContainer;
-    final placeholderTextColor = scheme.onPrimaryContainer;
-
-    final path = Path()
-      ..addOval(Rect.fromCircle(center: center, radius: avatarSize / 2 + 8))
-      ..moveTo(width / 2 - 14, avatarSize + 18)
-      ..lineTo(width / 2, height - 8)
-      ..lineTo(width / 2 + 14, avatarSize + 18)
-      ..close();
-    paint.color = color;
-    canvas.drawPath(path, paint);
-
-    canvas.save();
-    canvas.clipPath(
-      Path()..addOval(Rect.fromCircle(center: center, radius: 38)),
+  Future<BitmapDescriptor> _buildAvatarMarker(
+    SharedLocation location,
+    PixelMapPalette palette,
+  ) async {
+    final image = await resolveMarkerAvatar(
+      pickedImageProvider(location.avatarUrl),
     );
-    final image = await _loadAvatarImage(location.avatarUrl);
-    if (image == null) {
-      paint.color = placeholderColor;
-      canvas.drawCircle(center, 38, paint);
-      final painter = TextPainter(
-        text: TextSpan(
-          text: location.nickname.characters.firstOrNull ?? '?',
-          style: TextStyle(
-            color: placeholderTextColor,
-            fontSize: 36,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        textDirection: ui.TextDirection.ltr,
-      )..layout();
-      painter.paint(
-        canvas,
-        center - Offset(painter.width / 2, painter.height / 2),
-      );
-    } else {
-      final src = Rect.fromLTWH(
-        0,
-        0,
-        image.width.toDouble(),
-        image.height.toDouble(),
-      );
-      final dst = Rect.fromCircle(center: center, radius: 38);
-      canvas.drawImageRect(image, src, dst, Paint()..isAntiAlias = true);
-    }
-    canvas.restore();
-
-    paint
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 6
-      ..color = Colors.white;
-    canvas.drawCircle(center, 40, paint);
-
-    if (location.isCircleMember) {
-      final badgeCenter = center + const Offset(28, -28);
-      paint
-        ..style = PaintingStyle.fill
-        ..color = scheme.tertiaryContainer;
-      canvas.drawCircle(badgeCenter, 16, paint);
-      paint
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 4
-        ..color = Colors.white;
-      canvas.drawCircle(badgeCenter, 16, paint);
-      final iconPainter = TextPainter(
-        text: TextSpan(
-          text: '◎',
-          style: TextStyle(
-            color: scheme.onTertiaryContainer,
-            fontSize: 19,
-            fontWeight: FontWeight.w900,
-          ),
-        ),
-        textDirection: ui.TextDirection.ltr,
-      )..layout();
-      iconPainter.paint(
-        canvas,
-        badgeCenter - Offset(iconPainter.width / 2, iconPainter.height / 2),
-      );
-    }
-
-    final picture = recorder.endRecording();
-    final png = await picture.toImage(width.toInt(), height.toInt());
-    final byteData = await png.toByteData(format: ui.ImageByteFormat.png);
-    return byteData!.buffer.asUint8List();
-  }
-
-  Future<ui.Image?> _loadAvatarImage(String url) async {
-    if (url.isEmpty) return null;
     try {
-      if (url.startsWith('http://') || url.startsWith('https://')) {
-        final data = await NetworkAssetBundle(Uri.parse(url)).load('');
-        return _decodeImage(data.buffer.asUint8List());
-      }
-
-      final filePath = url.startsWith('file://')
-          ? Uri.parse(url).toFilePath()
-          : url;
-      final file = File(filePath);
-      if (!await file.exists()) return null;
-      return _decodeImage(await file.readAsBytes());
-    } catch (_) {
-      return null;
+      return await pixelPersonMarker(
+        palette,
+        avatar: image,
+        isSelf: location.isMe,
+        circleMember: location.isCircleMember,
+        nickname: location.nickname,
+      );
+    } finally {
+      image?.dispose();
     }
-  }
-
-  Future<ui.Image> _decodeImage(Uint8List bytes) async {
-    final codec = await ui.instantiateImageCodec(bytes);
-    final frame = await codec.getNextFrame();
-    return frame.image;
   }
 
   MeetupPoint? _activeMeetup(List<MeetupPoint> meetups) {
@@ -1062,19 +1178,125 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
     return upcoming.first;
   }
 
-  Future<void> _navigateTo(double latitude, double longitude) async {
-    final uri = Uri.parse(
-      'https://www.google.com/maps/dir/?api=1&destination=$latitude,$longitude&travelmode=walking',
-    );
-    if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-      await _mapController?.animateCamera(
-        CameraUpdate.newLatLngZoom(LatLng(latitude, longitude), 17),
+  void _clearWalkingRoute() {
+    _routeGeneration++;
+    _walkingSession?.cancel();
+    _walkingSession = null;
+    _walkingTarget = null;
+    _walkingRoute = null;
+    _walkingCalculatedAt = null;
+    _loadingRoute = false;
+    _routeIssue = null;
+  }
+
+  WalkingTarget _meetupTarget(MeetupPoint point) => WalkingTarget(
+    eventId: point.eventId,
+    dayIndex: int.tryParse(_snapshotScope?.split(':').last ?? '') ?? 1,
+    kind: 'meetup',
+    id: point.id,
+    label: '集合：${point.circleName}',
+  );
+  WalkingTarget _personTarget(String eventId, SharedLocation person) =>
+      WalkingTarget(
+        eventId: eventId,
+        dayIndex: person.dayIndex,
+        kind: 'user',
+        id: person.userId,
+        label: person.nickname,
       );
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('已將地圖移到目標位置')));
+
+  Future<void> _navigateTo(WalkingTarget target) async {
+    if (!_routeDisclosureAccepted) {
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('在 App 內查看步行路線'),
+          content: const Text(
+            '計算時會將這次的位置與目的地交由 Google 規劃路線，不會開啟位置分享。步行路線可能缺少人行道或步道，請依現場路況行走。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('查看路線'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || accepted != true) return;
+      _routeDisclosureAccepted = true;
     }
+    if (!widget.isVisible ||
+        _snapshotScope != '${target.eventId}:${target.dayIndex}') {
+      return;
+    }
+    _clearWalkingRoute();
+    final generation = _routeGeneration;
+    setState(() {
+      _walkingTarget = target;
+      _loadingRoute = true;
+    });
+    try {
+      final session = ref.read(apiClientProvider).captureSession();
+      _walkingSession = session;
+      final fix = await currentSharingPosition(
+        ref.read(localLocationSourceProvider),
+        recentPosition: _localLocation.position,
+      );
+      session.checkActive();
+      if (!mounted || generation != _routeGeneration) return;
+      if (!fix.accuracy.isFinite || fix.accuracy > 100) {
+        throw Exception('目前定位不夠精確，請移至訊號較好的地方重試');
+      }
+      final route = await ref
+          .read(walkingRouteRepositoryProvider)
+          .fetch(target, LatLng(fix.latitude, fix.longitude), session);
+      if (!mounted || generation != _routeGeneration || !session.isActive) {
+        return;
+      }
+      setState(() {
+        _walkingRoute = route;
+        _walkingCalculatedAt = DateTime.now();
+        _loadingRoute = false;
+      });
+      await WidgetsBinding.instance.endOfFrame;
+      if (mounted && generation == _routeGeneration && session.isActive) {
+        await _fitWalkingRoute(route);
+      }
+    } catch (error) {
+      if (mounted && generation == _routeGeneration) {
+        setState(() {
+          _loadingRoute = false;
+          _walkingRoute = null;
+          _routeIssue = userFacingError(error);
+        });
+      }
+    }
+  }
+
+  Future<void> _fitWalkingRoute(WalkingRoute route) async {
+    final controller = _mapController;
+    if (controller == null || !mounted) return;
+    final latitudes = route.points.map((p) => p.latitude),
+        longitudes = route.points.map((p) => p.longitude);
+    final south = latitudes.reduce((a, b) => a < b ? a : b),
+        north = latitudes.reduce((a, b) => a > b ? a : b);
+    final west = longitudes.reduce((a, b) => a < b ? a : b),
+        east = longitudes.reduce((a, b) => a > b ? a : b);
+    try {
+      await controller.animateCamera(
+        CameraUpdate.newLatLngBounds(
+          LatLngBounds(
+            southwest: LatLng(south - 0.0001, west - 0.0001),
+            northeast: LatLng(north + 0.0001, east + 0.0001),
+          ),
+          MediaQuery.sizeOf(context).height < 640 ? 48 : 70,
+        ),
+      );
+    } catch (_) {}
   }
 
   Future<void> _respondRecognition(
@@ -1119,7 +1341,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
       ref.invalidate(recognitionRequestsProvider(eventId));
       if (!mounted) return;
       Navigator.of(context).pop();
-      await _navigateTo(location.latitude, location.longitude);
+      await _navigateTo(_personTarget(eventId, location));
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('已通知 ${location.nickname} 你要過去認親')),
@@ -1221,8 +1443,10 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                     children: [
                       Expanded(
                         child: OutlinedButton.icon(
-                          onPressed: () =>
-                              _navigateTo(meetup.latitude, meetup.longitude),
+                          onPressed: () {
+                            Navigator.of(context).pop();
+                            _navigateTo(_meetupTarget(meetup));
+                          },
                           icon: const Icon(Icons.navigation),
                           label: const Text('導航'),
                         ),
@@ -1580,48 +1804,60 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                               ),
                               child: SizedBox(
                                 height: 220,
-                                child: GoogleMap(
-                                  style:
-                                      Theme.of(context).brightness ==
-                                          Brightness.dark
-                                      ? AppTheme.pixelMapStyle
-                                      : null,
-                                  initialCameraPosition: CameraPosition(
-                                    target: selectedPosition,
-                                    zoom: 17,
+                                child: Consumer(
+                                  builder: (context, mapRef, _) => GoogleMap(
+                                    style: PixelMapPalette.forMode(
+                                      mapRef.watch(appThemeModeProvider),
+                                    ).style,
+                                    initialCameraPosition: CameraPosition(
+                                      target: selectedPosition,
+                                      zoom: 17,
+                                    ),
+                                    onMapCreated: (controller) {
+                                      pickerMapController = controller;
+                                    },
+                                    myLocationButtonEnabled: false,
+                                    zoomControlsEnabled: false,
+                                    mapToolbarEnabled: false,
+                                    gestureRecognizers: {
+                                      Factory<OneSequenceGestureRecognizer>(
+                                        () => EagerGestureRecognizer(),
+                                      ),
+                                    },
+                                    onTap: (position) {
+                                      setSheetState(() {
+                                        selectedPosition = position;
+                                      });
+                                    },
+                                    markers: {
+                                      Marker(
+                                        markerId: const MarkerId(
+                                          'meetup-picker',
+                                        ),
+                                        position: selectedPosition,
+                                        draggable: true,
+                                        icon:
+                                            ref
+                                                .watch(
+                                                  pixelMapIconsProvider(
+                                                    mapRef.watch(
+                                                      appThemeModeProvider,
+                                                    ),
+                                                  ),
+                                                )
+                                                .value
+                                                ?.draft ??
+                                            BitmapDescriptor.defaultMarkerWithHue(
+                                              BitmapDescriptor.hueYellow,
+                                            ),
+                                        onDragEnd: (position) {
+                                          setSheetState(() {
+                                            selectedPosition = position;
+                                          });
+                                        },
+                                      ),
+                                    },
                                   ),
-                                  onMapCreated: (controller) {
-                                    pickerMapController = controller;
-                                  },
-                                  myLocationButtonEnabled: false,
-                                  zoomControlsEnabled: false,
-                                  mapToolbarEnabled: false,
-                                  gestureRecognizers: {
-                                    Factory<OneSequenceGestureRecognizer>(
-                                      () => EagerGestureRecognizer(),
-                                    ),
-                                  },
-                                  onTap: (position) {
-                                    setSheetState(() {
-                                      selectedPosition = position;
-                                    });
-                                  },
-                                  markers: {
-                                    Marker(
-                                      markerId: const MarkerId('meetup-picker'),
-                                      position: selectedPosition,
-                                      draggable: true,
-                                      icon:
-                                          BitmapDescriptor.defaultMarkerWithHue(
-                                            BitmapDescriptor.hueYellow,
-                                          ),
-                                      onDragEnd: (position) {
-                                        setSheetState(() {
-                                          selectedPosition = position;
-                                        });
-                                      },
-                                    ),
-                                  },
                                 ),
                               ),
                             ),
@@ -1693,7 +1929,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                               Padding(
                                 padding: const EdgeInsets.only(top: 4),
                                 child: Text(
-                                  '已使用地圖上長按放置的圖釘；可以拖動黃色圖釘調整，也可以改用目前位置。',
+                                  '已使用地圖上長按放置的圖釘；可以拖動草稿旗標調整，也可以改用目前位置。',
                                   style: Theme.of(context).textTheme.bodySmall,
                                 ),
                               ),
@@ -1717,19 +1953,34 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
     );
   }
 
-  void _scheduleNearbySharePrompt(
+  void _scheduleEventSharePrompt(
     CosEvent event,
     int dayIndex,
     List<SharedLocation> rows,
   ) {
     final now = DateTime.now();
+    final own = rows.where((row) => row.isMe).firstOrNull;
+    if (own != null) {
+      final date = taipeiDateTime(now);
+      unawaited(
+        _sharePromptGate
+            .rememberShared(
+              userId: own.userId,
+              eventId: event.id,
+              dayIndex: dayIndex,
+              date: '${date.year}-${date.month}-${date.day}',
+            )
+            .catchError((Object _) {}),
+      );
+      return;
+    }
     if (!widget.isVisible ||
         _checkingSharePrompt ||
         _isSharing ||
         _preparingMeetup ||
         _liveSharing.active != null ||
         rows.any((r) => r.isMe) ||
-        _localLocation.position == null ||
+        (!_localLocation.enabled && _localLocation.issue == null) ||
         ModalRoute.of(context)?.isCurrent != true ||
         (_sharePromptCheckedAt != null &&
             now.difference(_sharePromptCheckedAt!) <
@@ -1742,11 +1993,9 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
             dayIndex) {
       return;
     }
-    if (kIsWeb && ref.read(webMapsSdkProvider).value != true) return;
     _checkingSharePrompt = true;
     _sharePromptCheckedAt = now;
     final sessionVersion = ref.read(apiClientProvider).sessionVersion;
-    final scope = '$sessionVersion:${event.id}:$dayIndex';
     bool current() =>
         mounted &&
         widget.isVisible &&
@@ -1759,21 +2008,6 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       try {
         if (!current()) return;
-        if (!_promptVenues.containsKey(scope)) {
-          _promptVenues[scope] = await ref
-              .read(venueLocationRepositoryProvider)
-              .fetch(event.id);
-        }
-        if (!current()) return;
-        final position = _localLocation.position;
-        if (position == null ||
-            !isReliablyNearVenue(
-              position,
-              _promptVenues[scope],
-              DateTime.now(),
-            )) {
-          return;
-        }
         final profile = await ref
             .read(profileRepositoryProvider)
             .currentProfile();
@@ -1793,9 +2027,9 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
           context: context,
           builder: (context) => AlertDialog(
             icon: const Icon(Icons.location_on_outlined),
-            title: const Text('到活動附近了！'),
-            content: const Text(
-              '要開啟位置分享，讓同好更容易找到你嗎？你可以選擇分享對象與時間，僅保留最新位置，也能隨時停止。',
+            title: const Text('要開啟位置分享嗎？'),
+            content: Text(
+              '你今天參加的「${event.name}」正在進行。要分享位置，讓同好更容易找到你嗎？你可以選擇分享對象與時間，僅保留最新位置，也能隨時停止。',
             ),
             actions: [
               TextButton(
@@ -1823,6 +2057,10 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
     });
   }
 
+  void _setSharingProgress(String message) {
+    if (mounted) setState(() => _sharingProgress = message);
+  }
+
   Future<void> _shareLocation(String eventId, int dayIndex) async {
     if (_isSharing) return;
     final sessionVersion = ref.read(apiClientProvider).sessionVersion;
@@ -1832,12 +2070,28 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
       if (settings == null || !mounted) return;
       var background = settings.background && !kIsWeb;
       if (background) {
-        background = await ref.read(requestBackgroundSharingProvider)();
+        final agreed = await confirmBackgroundLocationDisclosure(context);
+        if (!mounted) return;
+        background =
+            agreed && await ref.read(requestBackgroundSharingProvider)();
         if (!mounted) return;
       }
       if (ref.read(apiClientProvider).sessionVersion != sessionVersion) return;
-      final position = await _currentPosition();
-      if (!await _confirmPositionForEvent(eventId, dayIndex, position)) return;
+      _setSharingProgress(kIsWeb ? '取得定位中，最多 45 秒…' : '正在取得定位…');
+      final venueLookup = ref
+          .read(venueLocationRepositoryProvider)
+          .fetchForSharing(eventId);
+      final position = await _currentPosition(reuseRecent: true);
+      _setSharingProgress('正在確認活動距離…');
+      if (!await _confirmPositionForEvent(
+        eventId,
+        dayIndex,
+        position,
+        venueLookup: venueLookup,
+      )) {
+        return;
+      }
+      _setSharingProgress('正在送出位置…');
       await ensureLocationAccess(ref.read(localLocationSourceProvider));
       if (!mounted ||
           ref.read(apiClientProvider).sessionVersion != sessionVersion ||
@@ -1863,6 +2117,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
         ),
         position,
       );
+      unawaited(_rememberSuccessfulShare(eventId, dayIndex));
       if (!mounted) return;
       ref.invalidate(sharedLocationsProvider);
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1897,8 +2152,34 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
           _usingLiveLocation = false;
           unawaited(_resumeLocalAfterSharing());
         }
-        setState(() => _isSharing = false);
+        setState(() {
+          _isSharing = false;
+          _sharingProgress = null;
+        });
       }
+    }
+  }
+
+  Future<void> _rememberSuccessfulShare(String eventId, int dayIndex) async {
+    ProfileOperation? operation;
+    final gate = _sharePromptGate;
+    final date = taipeiDateTime(DateTime.now());
+    try {
+      operation = ref.read(profileRepositoryProvider).beginOperation();
+      final profile = await operation.currentProfile();
+      operation.checkActive();
+      if (profile != null) {
+        await gate.rememberShared(
+          userId: profile.id,
+          eventId: eventId,
+          dayIndex: dayIndex,
+          date: '${date.year}-${date.month}-${date.day}',
+        );
+      }
+    } catch (_) {
+      // A reminder preference failure must not turn a successful share into an error.
+    } finally {
+      operation?.cancel();
     }
   }
 
@@ -1925,12 +2206,17 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
   Future<bool> _confirmPositionForEvent(
     String eventId,
     int dayIndex,
-    Position position,
-  ) async {
+    Position position, {
+    Future<VenueLocation?>? venueLookup,
+  }) async {
     final scope = '$eventId:$dayIndex';
     VenueLocation? venue;
     try {
-      venue = await ref.read(venueLocationRepositoryProvider).fetch(eventId);
+      venue =
+          await (venueLookup ??
+              ref
+                  .read(venueLocationRepositoryProvider)
+                  .fetchForSharing(eventId));
     } catch (_) {
       // An unavailable venue lookup still requires explicit consent to share.
     }
@@ -2051,7 +2337,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
 
     var visibility = 'circle';
     var expiresInMinutes = 30;
-    var background = !kIsWeb;
+    var background = false;
     return showModalBottomSheet<_LocationShareSettings>(
       context: context,
       showDragHandle: true,
@@ -2187,9 +2473,12 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
     );
   }
 
-  Future<Position> _currentPosition() async {
+  Future<Position> _currentPosition({bool reuseRecent = false}) async {
     final position = await currentSharingPosition(
       ref.read(localLocationSourceProvider),
+      recentPosition: reuseRecent && _localLocation.enabled
+          ? _localLocation.position
+          : null,
     );
     if (mounted) _syncLocalLocation();
     return position;
@@ -2398,10 +2687,10 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                     children: [
                       Expanded(
                         child: OutlinedButton.icon(
-                          onPressed: () => _navigateTo(
-                            location.latitude,
-                            location.longitude,
-                          ),
+                          onPressed: () {
+                            Navigator.of(context).pop();
+                            _navigateTo(_personTarget(eventId, location));
+                          },
                           icon: const Icon(Icons.navigation),
                           label: const Text('導航'),
                         ),
@@ -2874,6 +3163,9 @@ class _EventMapHeader extends StatelessWidget {
     required this.onFilterChanged,
     required this.onRefresh,
     required this.localLocationEnabled,
+    required this.heading,
+    required this.mapBearing,
+    required this.headingLabel,
     required this.onMyLocation,
   });
 
@@ -2888,6 +3180,9 @@ class _EventMapHeader extends StatelessWidget {
   final ValueChanged<LocationFilter> onFilterChanged;
   final VoidCallback? onRefresh;
   final bool localLocationEnabled;
+  final double? heading;
+  final double mapBearing;
+  final String headingLabel;
   final VoidCallback onMyLocation;
 
   @override
@@ -2935,10 +3230,19 @@ class _EventMapHeader extends StatelessWidget {
                         ? '我的即時位置（僅自己可見）'
                         : '開啟我的定位（僅自己可見）',
                     onPressed: onMyLocation,
-                    icon: Icon(
-                      localLocationEnabled
-                          ? Icons.my_location
-                          : Icons.location_disabled,
+                    icon: Semantics(
+                      label: headingLabel,
+                      child: heading == null
+                          ? Icon(
+                              localLocationEnabled
+                                  ? Icons.explore_off_outlined
+                                  : Icons.location_disabled,
+                            )
+                          : Transform.rotate(
+                              angle:
+                                  (heading! - mapBearing - 45) * math.pi / 180,
+                              child: const Icon(Icons.explore_outlined),
+                            ),
                     ),
                     color: scheme.secondary,
                     visualDensity: VisualDensity.compact,
@@ -3085,6 +3389,7 @@ class _MapActionDock extends StatefulWidget {
     this.liveSharing = false,
     this.liveBackground = false,
     this.liveMessage,
+    this.pendingMessage,
     required this.onMeetup,
     required this.onShareLocation,
     required this.onUpdateLocation,
@@ -3101,6 +3406,7 @@ class _MapActionDock extends StatefulWidget {
   final bool liveSharing;
   final bool liveBackground;
   final String? liveMessage;
+  final String? pendingMessage;
   final VoidCallback? onMeetup;
   final VoidCallback? onShareLocation;
   final VoidCallback? onUpdateLocation;
@@ -3126,6 +3432,7 @@ class _MapActionDockState extends State<_MapActionDock> {
         : _shareVisibilityLabel(sharingLocation.visibility);
     final expiryMinutes = sharingLocation?.minutesUntilExpiry(DateTime.now());
     final sharingSubtitle =
+        widget.pendingMessage ??
         widget.liveMessage ??
         (widget.liveSharing
             ? '即時更新中，約 ${expiryMinutes ?? 0} 分鐘後停止。'
@@ -3397,7 +3704,7 @@ class _MapActionDockHeader extends StatelessWidget {
                     ),
                   ),
                   Text(
-                    expanded
+                    (expanded || isSharing)
                         ? sharingSubtitle
                         : '$visibleCount / $totalCount 位同好 · $sharingLabel',
                     maxLines: 1,

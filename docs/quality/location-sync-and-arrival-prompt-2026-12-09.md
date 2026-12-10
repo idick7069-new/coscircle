@@ -2,6 +2,8 @@
 
 日期：2026-12-09，Asia/Taipei。正式 API 使用 GCP `https://coscircle.app/api`。
 
+2026-12-10 更新：分享提醒已移除距離、定位精度與場地座標限制，最新規則與驗證見 [當日活動分享提醒](event-share-prompt-2026-12-10.md)。下方「到活動附近的提示」為初版發布紀錄。
+
 ## 功能與相容性
 
 原 `GET /api/events/:eventId/locations` 維持原本的完整陣列與可見權限，既有 Android／iOS 不必先更新才可使用。新版地圖改用 `GET /api/events/:eventId/locations/sync?dayIndex=2&filter=all&cursor=...`；filter 接受 all、followed、circle、friends，日次與篩選在後端 SQL 中處理，自己的有效分享仍保留。好友關係僅作篩選，不會額外取得原本沒有的小圈圈或關注限定權限。

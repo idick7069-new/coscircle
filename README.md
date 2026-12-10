@@ -40,6 +40,8 @@ flutter run --dart-define=DEMO_MODE=true
 
 Google Map 需要在 Android / iOS 原生設定 API key 後才能正常顯示地圖。
 
+現場與集合點選址地圖會跟隨「午夜像素／冷調微光／白晝像素」主題，使用像素人物外框與集合旗標；外觀不改變定位授權、分享範圍或到期規則。驗證紀錄見 [三主題地圖](docs/quality/pixel-map-themes-2026-12-10.md)。 步行路線、方向可靠度與部署驗證見 [現場步行路線與方向](docs/quality/walking-routes-and-heading-2026-12-10.md)。 當日已加入的活動會顯示一次分享邀請，不限制與場地的距離；規則見 [當日活動分享提醒](docs/quality/event-share-prompt-2026-12-10.md)。
+
 Firebase Cloud Messaging 已連到 Firebase project `coscircle`，Android package
 name 為 `com.coscircle.coscircle`。登入後 App 會自動取得 FCM token 並註冊到
 `POST /api/me/push-tokens`。
