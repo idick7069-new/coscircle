@@ -49,7 +49,7 @@ class WalkingRoutePanel extends StatelessWidget {
         if (route != null) ...[
           const SizedBox(height: 6),
           const Text(
-            '步行路線為測試功能，可能缺少人行道或步道。請依現場路況行走。',
+            '路線由 Google 提供，可能未涵蓋部分人行道或步道，請依現場路況行走。',
             style: TextStyle(fontSize: 12),
           ),
           for (final warning in route!.warnings)

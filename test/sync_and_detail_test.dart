@@ -1,3 +1,7 @@
+import 'package:coscircle/core/models/circle.dart';
+import 'package:coscircle/core/repositories/profile_repository.dart';
+import 'package:coscircle/core/repositories/social_repository.dart';
+import 'package:coscircle/core/repositories/feed_repository.dart';
 import 'package:coscircle/core/api/api_client.dart';
 import 'package:coscircle/core/models/admin_sync_job.dart';
 import 'package:coscircle/core/models/booking.dart';
@@ -121,6 +125,22 @@ class CoordinateClient extends ApiClient {
   }
 }
 
+class _BookingFeed extends FeedRepository {
+  _BookingFeed() : super(ApiClient(baseUrl: 'https://example.invalid/api'));
+  @override
+  Future<Map<String, dynamic>?> bookingShare(
+    String eventId,
+    int dayIndex,
+  ) async => null;
+}
+
+class _BookingCircles extends SocialRepository {
+  _BookingCircles()
+    : super(apiClient: ApiClient(baseUrl: 'https://example.invalid/api'));
+  @override
+  Future<List<CircleGroup>> fetchCircles() async => [];
+}
+
 void main() {
   setUpAll(() => initializeDateFormatting('zh_TW'));
 
@@ -131,7 +151,14 @@ void main() {
         final events = BrowsingEvents(empty: empty);
         await tester.pumpWidget(
           ProviderScope(
-            overrides: [eventRepositoryProvider.overrideWithValue(events)],
+            overrides: [
+              eventRepositoryProvider.overrideWithValue(events),
+              feedRepositoryProvider.overrideWithValue(_BookingFeed()),
+              socialRepositoryProvider.overrideWithValue(_BookingCircles()),
+              profileRepositoryProvider.overrideWithValue(
+                InMemoryProfileRepository(),
+              ),
+            ],
             child: MaterialApp(home: const EventDetailPage(eventId: 'detail')),
           ),
         );
@@ -161,7 +188,14 @@ void main() {
       final events = DetailEvents();
       await tester.pumpWidget(
         ProviderScope(
-          overrides: [eventRepositoryProvider.overrideWithValue(events)],
+          overrides: [
+            eventRepositoryProvider.overrideWithValue(events),
+            feedRepositoryProvider.overrideWithValue(_BookingFeed()),
+            socialRepositoryProvider.overrideWithValue(_BookingCircles()),
+            profileRepositoryProvider.overrideWithValue(
+              InMemoryProfileRepository(),
+            ),
+          ],
           child: MaterialApp(
             locale: const Locale('zh', 'TW'),
             supportedLocales: const [Locale('zh', 'TW')],
@@ -215,7 +249,14 @@ void main() {
     final events = DetailEvents(broken: true);
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [eventRepositoryProvider.overrideWithValue(events)],
+        overrides: [
+          eventRepositoryProvider.overrideWithValue(events),
+          feedRepositoryProvider.overrideWithValue(_BookingFeed()),
+          socialRepositoryProvider.overrideWithValue(_BookingCircles()),
+          profileRepositoryProvider.overrideWithValue(
+            InMemoryProfileRepository(),
+          ),
+        ],
         child: MaterialApp(
           locale: const Locale('zh', 'TW'),
           supportedLocales: const [Locale('zh', 'TW')],

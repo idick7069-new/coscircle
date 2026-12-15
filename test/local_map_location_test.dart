@@ -130,6 +130,56 @@ void main() {
       await source.stream.close();
     },
   );
+  test(
+    'pause preserves a recent fix while resume waits for a new one',
+    () async {
+      final source = FakeLocalSource()..initial.complete(fix(25));
+      final local = LocalMapLocation(source);
+      await local.start();
+      await local.stopAndWait(preservePosition: true);
+      expect(local.enabled, false);
+      expect(local.position!.latitude, 25);
+      source.nextFix = Completer<Position>();
+      final resume = local.start(requestPermission: false);
+      await Future<void>.delayed(Duration.zero);
+      expect(local.position!.latitude, 25);
+      source.stream.add(fix(26));
+      await Future<void>.delayed(Duration.zero);
+      source.nextFix!.complete(fix(24));
+      await resume;
+      expect(local.position!.latitude, 26);
+      local.dispose();
+      await source.stream.close();
+    },
+  );
+  test('revoked permission discards the retained fix on resume', () async {
+    final source = FakeLocalSource()..initial.complete(fix(25));
+    final local = LocalMapLocation(source);
+    await local.start();
+    await local.stopAndWait(preservePosition: true);
+    source.allowed = LocationPermission.denied;
+    await local.start(requestPermission: false);
+    expect(local.position, isNull);
+    expect(local.issue, LocalLocationIssue.denied);
+    local.dispose();
+    await source.stream.close();
+  });
+  test('an old fix cannot be retained for a background return', () async {
+    final source = FakeLocalSource();
+    final old = Position.fromMap({
+      ...fix(25).toJson(),
+      'timestamp': DateTime.now()
+          .subtract(const Duration(minutes: 3))
+          .millisecondsSinceEpoch,
+    });
+    source.initial.complete(old);
+    final local = LocalMapLocation(source);
+    await local.start();
+    await local.stopAndWait(preservePosition: true);
+    expect(local.position, isNull);
+    local.dispose();
+    await source.stream.close();
+  });
   test('late permission result after leaving cannot start tracking', () async {
     final permission = Completer<LocationPermission>();
     final source = _DelayedPermission(permission);

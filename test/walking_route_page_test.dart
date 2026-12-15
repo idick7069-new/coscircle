@@ -18,6 +18,7 @@ import 'package:coscircle/core/repositories/walking_route_repository.dart';
 import 'package:coscircle/features/current_event/presentation/current_event_page.dart';
 import 'package:coscircle/features/current_event/presentation/local_map_location.dart';
 import 'package:coscircle/features/current_event/presentation/map_heading.dart';
+import 'package:coscircle/features/current_event/presentation/map_person_display.dart';
 import 'package:coscircle/features/social/presentation/social_page.dart'
     show circlesProvider;
 import 'local_map_location_test.dart' show FakeLocalSource, fix;
@@ -155,6 +156,26 @@ void main() {
           await tester.tap(find.text('暫時不要'));
           await frames(tester);
         }
+        await tester.tap(find.byTooltip('地圖人物顯示'));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.widgetWithText(
+            CheckedPopupMenuItem<MapPersonDisplayMode>,
+            '出角圖片',
+          ),
+        );
+        await frames(tester);
+        expect(find.byIcon(Icons.theater_comedy_outlined), findsOneWidget);
+        await tester.tap(find.byTooltip('地圖人物顯示'));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.widgetWithText(
+            CheckedPopupMenuItem<MapPersonDisplayMode>,
+            '同好頭像',
+          ),
+        );
+        await frames(tester);
+        expect(find.byIcon(Icons.account_circle_outlined), findsOneWidget);
         final map = tester.widget<GoogleMap>(find.byType(GoogleMap));
         expect(map.polygons.length, 1);
         final originalFan = map.polygons.single.points;
@@ -211,6 +232,10 @@ void main() {
         );
         expect(find.textContaining('已開啟即時分享'), findsNothing);
         if (!cancel) {
+          expect(
+            find.text('路線由 Google 提供，可能未涵蓋部分人行道或步道，請依現場路況行走。'),
+            findsOneWidget,
+          );
           final container = ProviderScope.containerOf(
             tester.element(find.byType(CurrentEventPage)),
           );

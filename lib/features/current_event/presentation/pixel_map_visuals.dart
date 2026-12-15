@@ -182,20 +182,26 @@ Path _pixelFrame() => Path()
   ..lineTo(8, 4)
   ..close();
 
-Future<BitmapDescriptor> _bitmap(void Function(Canvas) draw) async {
+Future<BitmapDescriptor> _bitmap(
+  void Function(Canvas) draw, {
+  Size size = const Size(56, 80),
+}) async {
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder)..scale(2);
   draw(canvas);
   final picture = recorder.endRecording();
   ui.Image? image;
   try {
-    image = await picture.toImage(112, 160);
+    image = await picture.toImage(
+      (size.width * 2).round(),
+      (size.height * 2).round(),
+    );
     final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
     if (bytes == null) throw StateError('無法建立地圖標記');
     return BitmapDescriptor.bytes(
       bytes.buffer.asUint8List(),
-      width: 56,
-      height: 80,
+      width: size.width,
+      height: size.height,
     );
   } finally {
     image?.dispose();
@@ -209,7 +215,43 @@ Future<BitmapDescriptor> pixelPersonMarker(
   bool isSelf = false,
   bool circleMember = false,
   String nickname = '',
+  String characterName = '',
+  String roleMark = '',
 }) => _bitmap((canvas) {
+  if (characterName.isNotEmpty) {
+    final bubble = Paint()..color = palette.panel;
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(6, 0, 100, 22),
+        const Radius.circular(7),
+      ),
+      bubble,
+    );
+    canvas.drawPath(
+      Path()
+        ..moveTo(52, 21)
+        ..lineTo(60, 21)
+        ..lineTo(56, 26)
+        ..close(),
+      bubble,
+    );
+    final name = TextPainter(
+      text: TextSpan(
+        text: characterName,
+        style: TextStyle(
+          color: palette.text,
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+      ellipsis: '…',
+    )..layout(maxWidth: 90);
+    name.paint(canvas, Offset((112 - name.width) / 2, (22 - name.height) / 2));
+    name.dispose();
+    canvas.translate(28, 26);
+  }
   final accent = isSelf ? palette.primary : palette.peer;
   final paint = Paint()
     ..isAntiAlias = false
@@ -236,6 +278,27 @@ Future<BitmapDescriptor> pixelPersonMarker(
         ..isAntiAlias = false
         ..filterQuality = FilterQuality.none,
     );
+  } else if (roleMark.isNotEmpty) {
+    final role = TextPainter(
+      text: TextSpan(
+        text: roleMark,
+        style: TextStyle(
+          color: accent,
+          fontSize: 26,
+          fontWeight: FontWeight.w900,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    )..layout(maxWidth: destination.width);
+    role.paint(
+      canvas,
+      Offset(
+        destination.center.dx - role.width / 2,
+        destination.center.dy - role.height / 2,
+      ),
+    );
+    role.dispose();
   } else {
     // Neutral bust placeholder, no invented identity or full-body character.
     paint.color = accent;
@@ -252,11 +315,11 @@ Future<BitmapDescriptor> pixelPersonMarker(
   );
   if (isSelf || circleMember) {
     paint.color = palette.panel;
-    canvas.drawRect(const Rect.fromLTWH(42, 38, 14, 14), paint);
+    canvas.drawRect(const Rect.fromLTWH(42, 34, 14, 14), paint);
     paint.color = isSelf ? palette.primary : palette.peer;
-    canvas.drawRect(const Rect.fromLTWH(45, 41, 8, 8), paint);
+    canvas.drawRect(const Rect.fromLTWH(45, 37, 8, 8), paint);
   }
-});
+}, size: characterName.isEmpty ? const Size(56, 80) : const Size(112, 106));
 
 Future<BitmapDescriptor> pixelMeetingMarker(
   PixelMapPalette palette, {
@@ -289,8 +352,17 @@ void _caption(Canvas canvas, String label, Color color) {
     textDirection: TextDirection.ltr,
     maxLines: 1,
     ellipsis: '…',
-  )..layout(maxWidth: 48);
-  text.paint(canvas, Offset((56 - text.width) / 2, 49));
+  )..layout(maxWidth: 38);
+  // Keep fallback fonts and emoji inside the footer, clear of the pixel border.
+  final scale = text.height > 9 ? 9 / text.height : 1.0;
+  canvas.save();
+  canvas.translate(
+    (56 - text.width * scale) / 2,
+    50 + (9 - text.height * scale) / 2,
+  );
+  canvas.scale(scale);
+  text.paint(canvas, Offset.zero);
+  canvas.restore();
   text.dispose();
 }
 
@@ -298,10 +370,11 @@ void _caption(Canvas canvas, String label, Color color) {
 /// Cloning keeps ownership separate from Flutter's shared image cache.
 Future<ui.Image?> resolveMarkerAvatar(ImageProvider? provider) async {
   if (provider == null) return null;
-  final stream = ResizeImage.resizeIfNeeded(
-    64,
-    64,
+  final stream = ResizeImage(
     provider,
+    width: 64,
+    height: 64,
+    policy: ResizeImagePolicy.fit,
   ).resolve(const ImageConfiguration(size: Size(64, 64), devicePixelRatio: 1));
   final ready = Completer<ui.Image>();
   late ImageStreamListener listener;

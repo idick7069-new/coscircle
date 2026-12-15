@@ -32,10 +32,10 @@ for p in app.rglob('*'):
 geolocator=app/'Frameworks/geolocator_apple.framework/geolocator_apple'
 assert geolocator.is_file(),'Expected the compiled location plugin'
 binaries = [app / i['CFBundleExecutable']] + [f / f.stem for f in (app / 'Frameworks').glob('*.framework')]
-for binary in binaries:
-    if binary.is_file():
-        assert b'requestAlwaysAuthorization' not in run(['strings',str(binary)]), 'Unused Always location permission API in ' + binary.name
-assert 'location' not in i.get('UIBackgroundModes',[]),'Background location must remain disabled'
-result={'bundle':i['CFBundleIdentifier'],'version':i['CFBundleShortVersionString'],'build':i['CFBundleVersion'],'team':e['com.apple.developer.team-identifier'],'apsEnvironment':e['aps-environment'],'appleLogin':True,'signatureVerified':True,'firebaseProject':f['PROJECT_ID'],'serverCredentialsAbsent':True,'pushDeliveryTested':False,'nativeAppleAuthorizationTested':False,'associatedDomains':['applinks:coscircle.app'],'inviteScheme':True,'alwaysLocationApiAbsent':True}
+assert any(binary.is_file() and b'requestAlwaysAuthorization' in run(['strings',str(binary)]) for binary in binaries), 'Missing background location authorization implementation'
+assert 'location' in i.get('UIBackgroundModes',[]), 'Explicit background sharing requires location mode'
+assert i.get('NSLocationAlwaysAndWhenInUseUsageDescription'), 'Missing background permission explanation'
+assert i.get('NSLocationWhenInUseUsageDescription'), 'Missing foreground permission explanation'
+result={'bundle':i['CFBundleIdentifier'],'version':i['CFBundleShortVersionString'],'build':i['CFBundleVersion'],'team':e['com.apple.developer.team-identifier'],'apsEnvironment':e['aps-environment'],'appleLogin':True,'signatureVerified':True,'firebaseProject':f['PROJECT_ID'],'serverCredentialsAbsent':True,'pushDeliveryTested':False,'nativeAppleAuthorizationTested':False,'associatedDomains':['applinks:coscircle.app'],'inviteScheme':True,'optionalBackgroundLocation':True}
 (root/'build/private/ios/artifact-verification.json').write_text(json.dumps(result,indent=2))
 print(json.dumps(result))

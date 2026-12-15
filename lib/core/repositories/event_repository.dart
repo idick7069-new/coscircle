@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/api_client.dart';
@@ -23,7 +24,11 @@ abstract class EventRepository {
 }
 
 class ApiEventRepository implements EventRepository {
-  ApiEventRepository({required ApiClient apiClient}) : _apiClient = apiClient;
+  ApiEventRepository({
+    required ApiClient apiClient,
+    this.loadTimeout = const Duration(seconds: 20),
+  }) : _apiClient = apiClient;
+  final Duration loadTimeout;
 
   final ApiClient _apiClient;
 
@@ -42,11 +47,29 @@ class ApiEventRepository implements EventRepository {
 
   @override
   Future<List<CosEvent>> fetchEvents() async {
-    final response = await _apiClient.get('/events');
-    final rows = response.data as List<dynamic>;
-    return rows
-        .map((row) => CosEvent.fromJson(row as Map<String, dynamic>))
-        .toList();
+    ApiSession? session;
+    var ended = false;
+    Future<List<CosEvent>> load() async {
+      final restored = await _apiClient.restoreSession();
+      session = restored;
+      if (ended) {
+        restored.cancel();
+        throw StateError('活動載入已結束');
+      }
+      final response = await _apiClient.get('/events', session: restored);
+      restored.checkActive();
+      final rows = response.data as List<dynamic>;
+      return rows
+          .map((row) => CosEvent.fromJson(row as Map<String, dynamic>))
+          .toList();
+    }
+
+    try {
+      return await load().timeout(loadTimeout);
+    } finally {
+      ended = true;
+      session?.cancel();
+    }
   }
 
   @override

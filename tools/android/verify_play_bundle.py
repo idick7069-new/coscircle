@@ -40,6 +40,16 @@ sdk = xml.find('uses-sdk')
 assert xml.attrib['package'] == 'com.hikakineame.coscircle'
 assert app.attrib.get(ns+'debuggable', 'false') == 'false'
 assert sdk.attrib[ns+'targetSdkVersion'] == '36'
+permissions = {row.attrib[ns+'name'] for row in xml.findall('uses-permission')}
+assert {
+    'android.permission.ACCESS_BACKGROUND_LOCATION',
+    'android.permission.FOREGROUND_SERVICE_LOCATION',
+    'android.permission.POST_NOTIFICATIONS',
+} <= permissions, 'Missing optional background-sharing permissions'
+assert any(
+    int(service.attrib.get(ns+'foregroundServiceType', '0'), 0) & 8
+    for service in app.findall('service')
+), 'Missing location foreground service'
 unaligned = []
 with zipfile.ZipFile(bundle) as archive:
     assert archive.testzip() is None
@@ -69,6 +79,8 @@ report = {
     'signature': 'verified; matches upload certificate',
     'bundletool': 'validate passed',
     'debuggable': False,
+    'optionalBackgroundLocation': True,
+    'locationForegroundService': True,
     'native64BitElfAlignment': 'all load segments >= 16KB',
     'runtimeDeviceTest': 'not performed by this verifier; test the Play-delivered build separately',
     'productionSafetyApi': 'verified separately; see docs/deployment/account-safety-2026-11-15.md and line-unlink-2026-11-16.md',

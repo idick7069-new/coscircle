@@ -154,7 +154,9 @@ class _EventListPageState extends ConsumerState<EventListPage> {
           actionLabel: '重新整理',
           onAction: () => ref.invalidate(eventsProvider),
         ),
-        loading: () => const _EventListLoadingView(),
+        loading: () => _EventListLoadingView(
+          onRetry: () => ref.invalidate(eventsProvider),
+        ),
       ),
     );
   }
@@ -458,7 +460,8 @@ class _EventListPageState extends ConsumerState<EventListPage> {
 }
 
 class _EventListLoadingView extends StatelessWidget {
-  const _EventListLoadingView();
+  const _EventListLoadingView({required this.onRetry});
+  final VoidCallback onRetry;
 
   @override
   Widget build(BuildContext context) {
@@ -475,6 +478,11 @@ class _EventListLoadingView extends StatelessWidget {
               label: '希希正在整理活動…',
               compact: constraints.maxHeight < 500,
             ),
+          ),
+          TextButton.icon(
+            onPressed: onRetry,
+            icon: const Icon(Icons.refresh),
+            label: const Text('重新載入活動'),
           ),
           const SizedBox(height: 14),
           const _EventListSkeletonCard(),

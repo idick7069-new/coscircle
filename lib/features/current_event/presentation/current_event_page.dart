@@ -18,6 +18,7 @@ import 'widgets/walking_route_panel.dart';
 import '../../../core/models/circle.dart';
 import '../../../core/providers/theme_mode_provider.dart';
 import 'pixel_map_visuals.dart';
+import 'map_person_display.dart';
 import '../../../core/api/api_client.dart';
 import '../../../core/models/event.dart';
 import '../../../core/models/venue_location.dart';
@@ -143,6 +144,8 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
     with WidgetsBindingObserver {
   static const _defaultPosition = LatLng(25.033964, 121.564468);
   LocationFilter _filter = LocationFilter.all;
+  MapPersonDisplayMode _personDisplayMode = MapPersonDisplayMode.avatar;
+  Set<String> _desiredMarkerIconKeys = {};
   late final MapHeading _heading;
   double _mapZoom = 17;
   double _mapBearing = 0;
@@ -175,6 +178,8 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
   Timer? _refreshTimer;
   MeetupSnapshot _meetupSnapshot = MeetupSnapshot();
   String? _snapshotScope;
+  SharedLocation? _lastSelfVisual;
+  int? _selfVisualSession;
   final Set<String> _dismissedRecognitions = {};
   final Map<String, BitmapDescriptor> _markerIcons = {};
   final Set<String> _loadingMarkerIcons = {};
@@ -199,7 +204,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
     final state = lifecycle ?? WidgetsBinding.instance.lifecycleState;
     if (!widget.isVisible ||
         (state != null && state != AppLifecycleState.resumed)) {
-      _localLocation.stop();
+      _localLocation.stop(preservePosition: widget.isVisible);
       _heading.stop();
       _clearWalkingRoute();
       if (mounted) setState(() {});
@@ -421,6 +426,29 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
     final circleItems =
         circles.whenOrNull(data: (items) => items) ?? const <CircleGroup>[];
 
+    if (events.hasError && !events.hasValue) {
+      return Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: _CurrentEventStateCard(
+                icon: Icons.wifi_off_outlined,
+                title: '活動載入失敗',
+                subtitle: userFacingError(events.error!),
+                accentColor: Theme.of(context).colorScheme.error,
+                child: FilledButton.icon(
+                  onPressed: () => ref.invalidate(eventsProvider),
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('重新載入活動'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     if (_needsLocationPermission) {
       final issue = _localLocation.issue;
       return Scaffold(
@@ -496,8 +524,20 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
     }
 
     if (isResolvingEvent) {
-      return const Scaffold(
-        body: SafeArea(child: Center(child: _CurrentEventLoadingCard())),
+      return Scaffold(
+        body: SafeArea(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const _CurrentEventLoadingCard(),
+              TextButton.icon(
+                onPressed: () => ref.invalidate(eventsProvider),
+                icon: const Icon(Icons.refresh),
+                label: const Text('重新載入活動'),
+              ),
+            ],
+          ),
+        ),
       );
     }
 
@@ -536,7 +576,17 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                         isMe: true,
                       )
                     : null);
-            _warmMarkerIcons(dayLocations);
+            final session = ref.read(apiClientProvider).sessionVersion;
+            if (_selfVisualSession != session) _lastSelfVisual = null;
+            _selfVisualSession = session;
+            final own = dayLocations.where((item) => item.isMe).firstOrNull;
+            if (!locations.isLoading || own != null) _lastSelfVisual = own;
+            final selfVisual =
+                own ?? (locations.isLoading ? _lastSelfVisual : null);
+            _warmMarkerIcons([
+              ...dayLocations,
+              if (own == null && selfVisual != null) selfVisual,
+            ]);
             _detectMeetupNotifications(
               meetups.hasError || meetups.isLoading
                   ? null
@@ -696,6 +746,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                       meetupItems,
                       eventId,
                       mapIcons,
+                      selfVisual: selfVisual,
                     ),
                   ),
                 if (mapSdk.value != true)
@@ -731,6 +782,9 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
                     event: event,
                     dayIndex: dayIndex,
                     filter: _filter,
+                    personDisplayMode: _personDisplayMode,
+                    onPersonDisplayChanged: (mode) =>
+                        setState(() => _personDisplayMode = mode),
                     visibleCount: _filtered(dayLocations).length,
                     totalCount: dayLocations.length,
                     switchTargets: switchTargets,
@@ -935,6 +989,8 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
   }
 
   void _resetEventScopedState() {
+    _lastSelfVisual = null;
+    _selfVisualSession = null;
     _clearWalkingRoute();
     _draftMeetupPosition = null;
     _meetupSnapshot = MeetupSnapshot();
@@ -994,8 +1050,9 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
     List<SharedLocation> items,
     List<MeetupPoint> meetups,
     String? eventId,
-    PixelMapIcons? icons,
-  ) {
+    PixelMapIcons? icons, {
+    SharedLocation? selfVisual,
+  }) {
     final local = widget.isVisible ? _localLocation.position : null;
     final locationMarkers = _filtered(items)
         .where((location) => !location.isMe || local == null)
@@ -1003,7 +1060,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
           final markerIconKey = _markerIconKey(location);
           return Marker(
             markerId: MarkerId('user-${location.userId}'),
-            anchor: const Offset(0.5, 0.9),
+            anchor: _personMarkerAnchor(location),
             position: LatLng(location.latitude, location.longitude),
             icon:
                 _markerIcons[markerIconKey] ??
@@ -1068,6 +1125,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
             ),
           ];
     final mine = items.where((item) => item.isMe).firstOrNull;
+    final localVisual = mine ?? selfVisual;
     return {
       ...locationMarkers,
       ...meetupMarkers,
@@ -1075,10 +1133,14 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
       if (local != null)
         Marker(
           markerId: const MarkerId('local-device-avatar'),
-          anchor: const Offset(0.5, 0.9),
+          anchor: localVisual == null
+              ? const Offset(0.5, 0.9)
+              : _personMarkerAnchor(localVisual),
           position: LatLng(local.latitude, local.longitude),
           icon:
-              (mine == null ? null : _markerIcons[_markerIconKey(mine)]) ??
+              (localVisual == null
+                  ? null
+                  : _markerIcons[_markerIconKey(localVisual)]) ??
               icons?.self ??
               BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueAzure),
           zIndexInt: 1000,
@@ -1099,6 +1161,12 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
     };
   }
 
+  Offset _personMarkerAnchor(SharedLocation person) =>
+      _markerIcons.containsKey(_markerIconKey(person)) &&
+          mapPersonVisual(person, _personDisplayMode).characterName.isNotEmpty
+      ? const Offset(0.5, 98 / 106)
+      : const Offset(0.5, 0.9);
+
   List<SharedLocation> _filtered(List<SharedLocation> items) {
     return switch (_filter) {
       LocationFilter.followed =>
@@ -1113,6 +1181,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
 
   void _warmMarkerIcons(List<SharedLocation> items) {
     final keys = items.map(_markerIconKey).toSet();
+    _desiredMarkerIconKeys = keys;
     _markerIcons.removeWhere((key, _) => !keys.contains(key));
     for (final location in items) {
       final key = _markerIconKey(location);
@@ -1128,7 +1197,8 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
             _loadingMarkerIcons.remove(key);
             // Old theme/session completions must never repopulate the current map.
             if (session != ref.read(apiClientProvider).sessionVersion ||
-                key != _markerIconKey(location)) {
+                key != _markerIconKey(location) ||
+                !_desiredMarkerIconKeys.contains(key)) {
               return;
             }
             setState(() => _markerIcons[key] = icon);
@@ -1142,14 +1212,17 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
 
   String _markerIconKey(SharedLocation location) =>
       '${ref.read(appThemeModeProvider).name}:${ref.read(apiClientProvider).sessionVersion}:'
-      '${location.userId}:${location.nickname}:${location.avatarUrl}:${location.isMe}:${location.isCircleMember}';
+      '$_snapshotScope:${_personDisplayMode.name}:${location.dayIndex}:'
+      '${location.userId}:${location.nickname}:${location.avatarUrl}:${location.role}:${location.isMe}:${location.isCircleMember}:'
+      '${mapPersonVisual(location, _personDisplayMode)}';
 
   Future<BitmapDescriptor> _buildAvatarMarker(
     SharedLocation location,
     PixelMapPalette palette,
   ) async {
+    final visual = mapPersonVisual(location, _personDisplayMode);
     final image = await resolveMarkerAvatar(
-      pickedImageProvider(location.avatarUrl),
+      pickedImageProvider(visual.imageUrl),
     );
     try {
       return await pixelPersonMarker(
@@ -1158,6 +1231,8 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
         isSelf: location.isMe,
         circleMember: location.isCircleMember,
         nickname: location.nickname,
+        characterName: visual.characterName,
+        roleMark: mapPersonRoleMark(location.role),
       );
     } finally {
       image?.dispose();
@@ -1212,7 +1287,7 @@ class _CurrentEventPageState extends ConsumerState<CurrentEventPage>
         builder: (context) => AlertDialog(
           title: const Text('在 App 內查看步行路線'),
           content: const Text(
-            '計算時會將這次的位置與目的地交由 Google 規劃路線，不會開啟位置分享。步行路線可能缺少人行道或步道，請依現場路況行走。',
+            '計算時會將這次的位置與目的地交由 Google 規劃路線，不會開啟位置分享。路線由 Google 提供，可能未涵蓋部分人行道或步道，請依現場路況行走。',
           ),
           actions: [
             TextButton(
@@ -3155,6 +3230,8 @@ class _EventMapHeader extends StatelessWidget {
     required this.event,
     required this.dayIndex,
     required this.filter,
+    required this.personDisplayMode,
+    required this.onPersonDisplayChanged,
     required this.visibleCount,
     required this.totalCount,
     required this.switchTargets,
@@ -3172,6 +3249,8 @@ class _EventMapHeader extends StatelessWidget {
   final CosEvent? event;
   final int dayIndex;
   final LocationFilter filter;
+  final MapPersonDisplayMode personDisplayMode;
+  final ValueChanged<MapPersonDisplayMode> onPersonDisplayChanged;
   final int visibleCount;
   final int totalCount;
   final List<EventDayItem> switchTargets;
@@ -3313,6 +3392,22 @@ class _EventMapHeader extends StatelessWidget {
                       onPressed: onRefresh,
                       icon: const Icon(Icons.refresh),
                     ),
+                  _HeaderIconMenu<MapPersonDisplayMode>(
+                    tooltip: '地圖人物顯示',
+                    icon: personDisplayMode == MapPersonDisplayMode.avatar
+                        ? Icons.account_circle_outlined
+                        : Icons.theater_comedy_outlined,
+                    initialValue: personDisplayMode,
+                    onSelected: onPersonDisplayChanged,
+                    itemBuilder: (context) => [
+                      for (final mode in MapPersonDisplayMode.values)
+                        CheckedPopupMenuItem(
+                          value: mode,
+                          checked: personDisplayMode == mode,
+                          child: Text(mode.label),
+                        ),
+                    ],
+                  ),
                   _HeaderIconMenu<LocationFilter>(
                     tooltip: '篩選',
                     icon: Icons.tune_outlined,

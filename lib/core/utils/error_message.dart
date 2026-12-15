@@ -26,6 +26,8 @@ String userFacingError(Object error) {
 }
 
 String _dioMessage(DioException error) {
+  if (error.error is TimeoutException) return '連線逾時，請稍後再試';
+  if (error.message == '登入狀態暫時無法讀取，請稍後重試') return error.message!;
   final statusCode = error.response?.statusCode;
   final data = error.response?.data;
   if (data is Map && data['error'] != null) {

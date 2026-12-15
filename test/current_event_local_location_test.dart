@@ -1,6 +1,7 @@
 import 'package:coscircle/core/models/profile.dart';
 import 'package:coscircle/core/providers/theme_mode_provider.dart';
 import 'package:coscircle/features/current_event/presentation/pixel_map_visuals.dart';
+import 'package:coscircle/features/current_event/presentation/map_person_display.dart';
 import 'dart:async';
 import 'package:coscircle/core/api/api_client.dart';
 import 'package:coscircle/core/models/venue_location.dart';
@@ -48,6 +49,7 @@ class _Map extends maps.GoogleMapsFlutterPlatform {
 class _Locations extends LocationRepository {
   final writes = <Symbol>[];
   final shared = <SharedLocation>[];
+  Completer<List<SharedLocation>>? pending;
   @override
   Future<void> shareLocation({
     required String eventId,
@@ -80,7 +82,7 @@ class _Locations extends LocationRepository {
 
   @override
   Future<List<SharedLocation>> fetchSharedLocations(String id) async =>
-      List.of(shared);
+      pending == null ? List.of(shared) : await pending!.future;
   @override
   Future<List<MeetupPoint>> fetchMeetups(String id) async => [];
   @override
@@ -384,6 +386,8 @@ void main() {
       await tester.pump();
       expect(map().circles, isNotEmpty);
       expect(repository.writes, isEmpty);
+      final beforePause = map().markers.single.position;
+      source.nextFix = Completer<Position>();
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       await tester.pump();
       // A paused engine need not paint a new frame; verify native GPS actually stopped.
@@ -393,6 +397,12 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(map().circles, isNotEmpty);
+      expect(map().markers.single.position, beforePause);
+      source.stream.add(fix(25.011));
+      await tester.pump();
+      await tester.pump();
+      expect(map().markers.single.position.latitude, 25.011);
+      source.nextFix!.complete(fix(25.011));
       expect(repository.writes, isEmpty);
       await pumpUI(tester);
       // The explicit share confirmation is the only operation that uploads.
@@ -433,10 +443,11 @@ void main() {
       expect(map().circles, isNotEmpty);
       await tester.runAsync(() => Future<void>.delayed(Duration.zero));
       await pumpUI(tester);
-      source.stream.add(fix(25.03));
+      source.stream.add(fix(25.011));
       await tester.pump();
       await tester.pump();
-      expect(map().circles.single.center.latitude, 25.03);
+      await tester.pump();
+      expect(map().circles.single.center.latitude, 25.011);
       expect(repository.writes, [#shareLocation, #stopSharingLocation]);
       await tester.pump(const Duration(seconds: 5));
       await pumpUI(tester);
@@ -510,6 +521,59 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+  testWidgets('own character bubble survives a pending map refresh', (
+    tester,
+  ) async {
+    final previous = maps.GoogleMapsFlutterPlatform.instance;
+    maps.GoogleMapsFlutterPlatform.instance = _Map();
+    addTearDown(() => maps.GoogleMapsFlutterPlatform.instance = previous);
+    final source = FakeLocalSource()..initial.complete(fix(25.01));
+    final repository = _Locations();
+    repository.shared.add(
+      SharedLocation(
+        userId: 'me',
+        nickname: '自己',
+        role: 'coser',
+        latitude: 25.01,
+        longitude: 121.5,
+        sharedAt: DateTime.now(),
+        isMe: true,
+        characterName: '當日角色',
+      ),
+    );
+    await _mountPermissionScenario(tester, source, repository);
+    await tester.tap(find.byTooltip('地圖人物顯示'));
+    await pumpUI(tester);
+    await tester.tap(
+      find.widgetWithText(CheckedPopupMenuItem<MapPersonDisplayMode>, '出角圖片'),
+    );
+    GoogleMap map() => tester.widget<GoogleMap>(find.byType(GoogleMap));
+    for (var i = 0; i < 20; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await pumpUI(tester);
+      if (map().markers.single.anchor.dy == 98 / 106) break;
+    }
+    final marker = map().markers.single;
+    expect(marker.markerId.value, 'local-device-avatar');
+    expect(marker.anchor.dy, 98 / 106);
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(CurrentEventPage)),
+    );
+    repository.pending = Completer<List<SharedLocation>>();
+    container.invalidate(sharedLocationsProvider);
+    await tester.pump();
+    await tester.pump();
+    expect(map().markers.single.icon, marker.icon);
+    expect(map().markers.single.anchor, marker.anchor);
+    repository.pending!.complete(List.of(repository.shared));
+    await pumpUI(tester);
+    expect(map().markers.single.anchor, marker.anchor);
+    expect(repository.writes, isEmpty);
+    await tester.pumpWidget(const SizedBox());
+    await source.stream.close();
+  });
   testWidgets('theme changes retain map, local position and sharing consent', (
     tester,
   ) async {

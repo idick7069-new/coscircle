@@ -1094,7 +1094,7 @@ class _OutfitImagePicker extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      imagePath == null ? '上傳一張方便同好認出你的照片' : imagePath!,
+                      imagePath == null ? '上傳一張方便同好認出你的照片' : '讓同好一眼認出你的出角造型',
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.bodySmall,

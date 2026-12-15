@@ -169,6 +169,7 @@ class LocalMapLocation extends ChangeNotifier {
 
   Future<void> start({bool requestPermission = true}) async {
     if (_active) return;
+    if (!_hasRecentPosition) position = null;
     _active = true;
     final generation = ++_generation;
     bool current() => _active && generation == _generation;
@@ -239,13 +240,21 @@ class LocalMapLocation extends ChangeNotifier {
   }
 
   /// Release the sole native stream before switching foreground/background settings.
-  Future<void> stopAndWait() async {
+  // Display continuity only: sharing separately validates permission and freshness.
+  bool get _hasRecentPosition {
+    final time = position?.timestamp;
+    if (time == null) return false;
+    final age = DateTime.now().difference(time);
+    return !age.isNegative && age <= const Duration(minutes: 2);
+  }
+
+  Future<void> stopAndWait({bool preservePosition = false}) async {
     _active = false;
     _generation++;
     final subscription = _subscription;
     _subscription = null;
     enabled = false;
-    position = null;
+    if (!preservePosition || !_hasRecentPosition) position = null;
     await subscription?.cancel();
   }
 
@@ -253,8 +262,10 @@ class LocalMapLocation extends ChangeNotifier {
     _accept(fix);
   }
 
-  void stop() {
-    unawaited(stopAndWait().catchError((Object _) {}));
+  void stop({bool preservePosition = false}) {
+    unawaited(
+      stopAndWait(preservePosition: preservePosition).catchError((Object _) {}),
+    );
   }
 
   @override

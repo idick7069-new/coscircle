@@ -1,3 +1,4 @@
+import 'package:coscircle/core/repositories/profile_repository.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:coscircle/core/models/circle.dart';
@@ -215,7 +216,12 @@ void main() {
         final repo = FixtureFeed();
         await tester.pumpWidget(
           ProviderScope(
-            overrides: [feedRepositoryProvider.overrideWithValue(repo)],
+            overrides: [
+              feedRepositoryProvider.overrideWithValue(repo),
+              profileRepositoryProvider.overrideWithValue(
+                InMemoryProfileRepository(),
+              ),
+            ],
             child: const MaterialApp(home: Scaffold(body: FeedPage())),
           ),
         );

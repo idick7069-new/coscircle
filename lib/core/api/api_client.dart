@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -51,15 +52,21 @@ class ApiSession {
 }
 
 class ApiClient {
-  ApiClient({required String baseUrl, HttpClientAdapter? adapter})
-    : baseUrl = baseUrl.isEmpty ? _defaultBaseUrl() : baseUrl,
-      _dio = Dio(
-        BaseOptions(
-          baseUrl: baseUrl.isEmpty ? _defaultBaseUrl() : baseUrl,
-          connectTimeout: const Duration(seconds: 10),
-          receiveTimeout: const Duration(seconds: 10),
-        ),
-      ) {
+  ApiClient({
+    required String baseUrl,
+    HttpClientAdapter? adapter,
+    TokenStore? tokenStore,
+    Duration credentialTimeout = const Duration(seconds: 10),
+  }) : _tokenStore = tokenStore ?? TokenStore(),
+       _credentialTimeout = credentialTimeout,
+       baseUrl = baseUrl.isEmpty ? _defaultBaseUrl() : baseUrl,
+       _dio = Dio(
+         BaseOptions(
+           baseUrl: baseUrl.isEmpty ? _defaultBaseUrl() : baseUrl,
+           connectTimeout: const Duration(seconds: 10),
+           receiveTimeout: const Duration(seconds: 10),
+         ),
+       ) {
     configureCookieTransport(_dio);
     if (adapter != null) _dio.httpClientAdapter = adapter;
     mediaClient = this;
@@ -69,55 +76,68 @@ class ApiClient {
     _dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) async {
-          options.extra.putIfAbsent('sessionVersion', () => _sessionVersion);
-          if (options.extra['sessionVersion'] != _sessionVersion) {
-            handler.reject(
-              DioException.requestCancelled(
-                requestOptions: options,
-                reason: 'Session changed',
-              ),
-            );
-            return;
-          }
-          final session = options.extra['session'] as ApiSession?;
-          if (session != null) {
-            if (!session.isActive) {
+          try {
+            options.extra.putIfAbsent('sessionVersion', () => _sessionVersion);
+            if (options.extra['sessionVersion'] != _sessionVersion) {
               handler.reject(
                 DioException.requestCancelled(
                   requestOptions: options,
-                  reason: 'Session operation ended',
+                  reason: 'Session changed',
                 ),
               );
               return;
             }
-            if (!kIsWeb) {
-              options.headers['Authorization'] = 'Bearer ${session._token}';
+            final session = options.extra['session'] as ApiSession?;
+            if (session != null) {
+              if (!session.isActive) {
+                handler.reject(
+                  DioException.requestCancelled(
+                    requestOptions: options,
+                    reason: 'Session operation ended',
+                  ),
+                );
+                return;
+              }
+              if (!kIsWeb) {
+                options.headers['Authorization'] = 'Bearer ${session._token}';
+              }
+              handler.next(options);
+              return;
+            }
+            if (!_tokenInitialized && !options.path.startsWith('/auth/')) {
+              final version = _sessionVersion;
+              final stored = await _tokenStore.read().timeout(
+                _credentialTimeout,
+              );
+              if (_sessionVersion == version && !_tokenInitialized) {
+                _authToken = stored;
+                _tokenInitialized = true;
+              }
+            }
+            if (options.extra['sessionVersion'] != _sessionVersion) {
+              handler.reject(
+                DioException.requestCancelled(
+                  requestOptions: options,
+                  reason: 'Session changed',
+                ),
+              );
+              return;
+            }
+            final token = _authToken;
+            if (!kIsWeb && token != null && token.isNotEmpty) {
+              options.headers['Authorization'] = 'Bearer $token';
             }
             handler.next(options);
-            return;
-          }
-          if (_authToken == null && !options.path.startsWith('/auth/')) {
-            final version = _sessionVersion;
-            final stored = await _tokenStore.read();
-            if (_sessionVersion == version && !_tokenInitialized) {
-              _authToken = stored;
-              _tokenInitialized = true;
-            }
-          }
-          if (options.extra['sessionVersion'] != _sessionVersion) {
+          } catch (error, stack) {
             handler.reject(
-              DioException.requestCancelled(
+              DioException(
                 requestOptions: options,
-                reason: 'Session changed',
+                error: error,
+                stackTrace: stack,
+                message: '登入狀態暫時無法讀取，請稍後重試',
               ),
             );
-            return;
           }
-          final token = _authToken;
-          if (!kIsWeb && token != null && token.isNotEmpty) {
-            options.headers['Authorization'] = 'Bearer $token';
-          }
-          handler.next(options);
         },
         onResponse: (response, handler) {
           final session =
@@ -153,8 +173,14 @@ class ApiClient {
             _sessions.remove(error.requestOptions.extra['session']);
             final cleared = persistAuthToken(null);
             final version = _sessionVersion;
-            await cleared;
-            if (_sessionVersion == version) sessionExpired.value = true;
+            try {
+              await cleared;
+            } catch (_) {
+              // The rejected credential is already cleared in memory. A storage
+              // failure must not leave the original HTTP request unresolved.
+            } finally {
+              if (_sessionVersion == version) sessionExpired.value = true;
+            }
           }
           handler.next(error);
         },
@@ -163,7 +189,8 @@ class ApiClient {
   }
 
   static ApiClient? mediaClient;
-  final TokenStore _tokenStore = TokenStore();
+  final TokenStore _tokenStore;
+  final Duration _credentialTimeout;
   final String baseUrl;
   final Dio _dio;
   String? _authToken;
@@ -201,7 +228,7 @@ class ApiClient {
         }
       }
     } else {
-      token = await _tokenStore.read();
+      token = await _tokenStore.read().timeout(_credentialTimeout);
     }
     if (_sessionVersion != version || _tokenInitialized) return _authToken;
     setAuthToken(token == null || token.isEmpty ? null : token);
@@ -213,8 +240,9 @@ class ApiClient {
     if (_tokenInitialized) return captureSession();
     final version = _sessionVersion;
     await restoreAuthToken();
-    if (_sessionVersion != version + 1 ||
-        _lastRestorationVersion != _sessionVersion) {
+    if (_sessionVersion != version &&
+        (_sessionVersion != version + 1 ||
+            _lastRestorationVersion != _sessionVersion)) {
       throw StateError('Session changed during restoration');
     }
     return captureSession();
@@ -223,7 +251,7 @@ class ApiClient {
   Future<void> persistAuthToken(String? token) {
     setAuthToken(token);
     final write = _tokenWrites.then((_) async {
-      await _tokenStore.write(token);
+      await _tokenStore.write(token).timeout(_credentialTimeout);
     });
     _tokenWrites = write.catchError((Object _) {});
     return write;
