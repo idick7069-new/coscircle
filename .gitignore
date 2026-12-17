@@ -58,3 +58,6 @@ backend/uploads/
 
 # Injected on GCP; restricted public browser key is not kept in source.
 /web/maps-config.json
+
+# Built public booking creator; produced by tools/website/build-booking-creator.sh.
+/web/official/creator/

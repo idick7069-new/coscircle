@@ -5,6 +5,12 @@ set -euo pipefail
 vm="${VM_NAME:-coscircle-free-vm}"
 zone="${ZONE:-us-west1-b}"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+if [[ "${REFRESH_PUBLIC_EVENTS:-true}" == true ]]; then
+  python3 "$root/tools/website/refresh-events-from-gcp.py"
+fi
+if [[ "${BUILD_BOOKING_CREATOR:-true}" == true ]]; then
+  bash "$root/tools/website/build-booking-creator.sh"
+fi
 release_id="$(date -u +%Y%m%d%H%M%S)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT

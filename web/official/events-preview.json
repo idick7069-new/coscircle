@@ -1,0 +1,77 @@
+{
+  "updatedAt": "2026-12-16T09:14:01.916Z",
+  "events": [
+    {
+      "id": 267,
+      "name": "FT04奇幻時光女性向同人創作交流展",
+      "category": "綜合",
+      "startDate": "2026-12-19",
+      "endDate": "2026-12-19",
+      "venue": "台中文化創意產業園區-雅堂館",
+      "imageUrl": "/official/assets/events-preview/267.webp",
+      "sourceName": "同人誌中心",
+      "sourceUrl": "https://www.doujin.com.tw/events/info/2495",
+      "sourceImageUrl": "https://www.doujin.com.tw/uploads/events/c3/4e/c34e86761fc3638370627e28a9f2dfe7_360.webp"
+    },
+    {
+      "id": 586,
+      "name": "JOJO的奇妙冒險－黃金軌跡 The Golden Trajectory",
+      "category": "ONLY",
+      "startDate": "2026-12-19",
+      "endDate": "2026-12-19",
+      "venue": "[北部]樹心會館",
+      "imageUrl": "/official/assets/events-preview/586.webp",
+      "sourceName": "同人誌中心",
+      "sourceUrl": "https://www.doujin.com.tw/events/info/2517",
+      "sourceImageUrl": "https://www.doujin.com.tw/uploads/events/20/f9/20f9ac32ed2c6ce697544f73d7a87472_360.webp"
+    },
+    {
+      "id": 605,
+      "name": "KACG2612-高雄動漫城-12月真冬場",
+      "category": "綜合",
+      "startDate": "2026-12-19",
+      "endDate": "2026-12-20",
+      "venue": "高雄車站-B1｜高雄駅一番街 北站・南站-B2｜台鐵連通道-B3",
+      "imageUrl": "/official/assets/events-preview/605.webp",
+      "sourceName": "同人誌中心",
+      "sourceUrl": "https://www.doujin.com.tw/events/info/2550",
+      "sourceImageUrl": "https://www.doujin.com.tw/uploads/events/56/ec/56ec99c36ca818f230cb53871732c034_360.webp"
+    },
+    {
+      "id": 606,
+      "name": "皮諾丘的夢之旅04 台南娃場",
+      "category": "綜合",
+      "startDate": "2026-12-20",
+      "endDate": "2026-12-20",
+      "venue": "大臺南會展中心 會議棟1F 特展區",
+      "imageUrl": "/official/assets/events-preview/606.webp",
+      "sourceName": "同人誌中心",
+      "sourceUrl": "https://www.doujin.com.tw/events/info/2531",
+      "sourceImageUrl": "https://www.doujin.com.tw/uploads/events/68/5f/685f49703f854020357b574c626ecbcd_360.webp"
+    },
+    {
+      "id": 622,
+      "name": "CCF-09 動漫盛典",
+      "category": "綜合",
+      "startDate": "2026-12-25",
+      "endDate": "2026-12-26",
+      "venue": "台中逢甲大學育樂館",
+      "imageUrl": "/official/assets/events-preview/622.webp",
+      "sourceName": "同人誌中心",
+      "sourceUrl": "https://www.doujin.com.tw/events/info/2577",
+      "sourceImageUrl": "https://www.doujin.com.tw/uploads/events/b9/83/b9837fa5a2241cc01bfb3c1f36691767_360.webp"
+    },
+    {
+      "id": 587,
+      "name": "GJ36動漫創作展",
+      "category": "綜合",
+      "startDate": "2026-12-26",
+      "endDate": "2026-12-27",
+      "venue": "台中-臺體大體育館",
+      "imageUrl": "/official/assets/events-preview/587.webp",
+      "sourceName": "同人誌中心",
+      "sourceUrl": "https://www.doujin.com.tw/events/info/2513",
+      "sourceImageUrl": "https://www.doujin.com.tw/uploads/events/b8/ba/b8ba8d6ef240c8c35cbfb57349ffa05a_360.webp"
+    }
+  ]
+}
