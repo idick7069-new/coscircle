@@ -48,7 +48,12 @@ class _Feed extends FeedRepository {
   Completer<Map<String, dynamic>?>? pendingShare;
   Completer<void>? pendingComment;
   Map<String, dynamic>? saved;
+  String? removedPostId;
   final rows = <Map<String, dynamic>>[];
+
+  @override
+  Future<void> remove(String id) async => removedPostId = id;
+
   @override
   Future<FeedResult> list({
     String kind = 'all',
@@ -304,6 +309,32 @@ void main() {
       expect(find.text('關閉留言'), findsOneWidget);
       expect(find.text('刪除貼文'), findsOneWidget);
       profile.pending!.complete(const UserProfile(id: '1', nickname: '作者'));
+    },
+  );
+  testWidgets(
+    'admin delete requires confirmation and does not enable editing another post',
+    (tester) async {
+      final repo = _Feed();
+      final otherPost = post(mine: false);
+      await _open(tester, repo, FeedPostCard(post: otherPost));
+      await tester.tap(find.byTooltip('貼文選項'));
+      await tester.pumpAndSettle();
+      expect(find.text('刪除貼文'), findsNothing);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+
+      final moderatable = FeedPost({...otherPost.data, 'canDelete': true});
+      await _open(tester, repo, FeedPostCard(post: moderatable));
+      await tester.tap(find.byTooltip('貼文選項'));
+      await tester.pumpAndSettle();
+      expect(find.text('編輯貼文'), findsNothing);
+      await tester.tap(find.text('刪除貼文'));
+      await tester.pumpAndSettle();
+      expect(find.text('以管理員身分刪除這篇貼文？'), findsOneWidget);
+      expect(repo.removedPostId, isNull);
+      await tester.tap(find.text('確認'));
+      await tester.pumpAndSettle();
+      expect(repo.removedPostId, otherPost.id);
     },
   );
   testWidgets(

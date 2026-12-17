@@ -48,7 +48,13 @@ export async function feedMediaAccess(pool,url,user){
 const joins=`FROM social_posts p JOIN users a ON a.id=p.author_id
  LEFT JOIN event_bookings b ON p.kind='booking' AND b.user_id=p.author_id AND b.event_id=p.event_id AND b.day_index=p.day_index
  LEFT JOIN events e ON e.id=p.event_id LEFT JOIN works w ON w.id=IF(p.kind='booking',b.work_id,p.work_id)`;
-function postSelect(v){return `SELECT CAST(p.id AS CHAR) id,(p.author_id=${v}) AS isMe,CAST(p.author_id AS CHAR) authorId,a.public_code publicCode,a.nickname,a.avatar_url avatarUrl,
+function canModeratePosts(userId) {
+ const audience = currentAudience();
+ return audience.admin && String(audience.userId) === userId;
+}
+function postSelect(v){return `SELECT CAST(p.id AS CHAR) id,(p.author_id=${v}) AS isMe,
+ ${canModeratePosts(v) ? 'TRUE' : `(p.author_id=${v})`} AS canDelete,
+ CAST(p.author_id AS CHAR) authorId,a.public_code publicCode,a.nickname,a.avatar_url avatarUrl,
  p.kind,p.body,p.visibility,CAST(p.circle_id AS CHAR) circleId,CAST(p.event_id AS CHAR) eventId,p.day_index dayIndex,
  CAST(IF(p.kind='booking',b.work_id,p.work_id) AS CHAR) workId,w.name workName,p.comments_enabled commentsEnabled,
  e.name eventName,DATE_FORMAT(DATE_ADD(e.start_date,INTERVAL (COALESCE(p.day_index,1)-1) DAY),'%Y-%m-%d') eventDate,
@@ -127,7 +133,24 @@ export function createFeedService(pool,{notify = async () => {}} = {}){
    await db.execute('UPDATE social_posts SET body=?,visibility=?,circle_id=?,work_id=?,comments_enabled=? WHERE id=?',[data.body,data.visibility,data.circleId,data.workId,data.commentsEnabled,id]);await saveMedia(db,id,data.images);return {id};
   });
  }
- async function remove(v,id){v=feedId(v);const p=await getPost(pool,v,id);if(p.authorId!==v)fail(403,'feed_owner_required');await pool.execute('UPDATE social_posts SET deleted_at=UTC_TIMESTAMP(),body=\'\' WHERE id=?',[id]);}
+ async function remove(v,id) {
+  v = feedId(v);
+  id = feedId(id);
+  if (canModeratePosts(v)) {
+   const [result] = await pool.execute(
+    `UPDATE social_posts SET deleted_at=UTC_TIMESTAMP(),body=''
+       WHERE id=? AND deleted_at IS NULL
+         AND EXISTS (SELECT 1 FROM users WHERE id=? AND is_admin=TRUE AND account_status='active')`,
+    [id,v],
+   );
+   if (!result.affectedRows) fail(404,'feed_post_not_found');
+   console.info('[feed/moderation] post removed', {postId:id,adminId:v});
+   return;
+  }
+  const p = await getPost(pool,v,id);
+  if (p.authorId !== v) fail(403,'feed_owner_required');
+  await pool.execute("UPDATE social_posts SET deleted_at=UTC_TIMESTAMP(),body='' WHERE id=? AND deleted_at IS NULL",[id]);
+ }
  async function comments(v,id,before){v=feedId(v);await getPost(pool,v,id);const cursor=feedId(before,true);
   const [rows]=await pool.execute(`SELECT CAST(c.id AS CHAR) id,(c.author_id=${v}) AS isMe,CAST(c.author_id AS CHAR) authorId,cu.public_code publicCode,cu.nickname,cu.avatar_url avatarUrl,c.body,CAST(c.parent_id AS CHAR) parentId,
    CASE WHEN parent.deleted_at IS NULL AND ${feedUserVisible('pa',v)} THEN pa.nickname ELSE NULL END replyTo,

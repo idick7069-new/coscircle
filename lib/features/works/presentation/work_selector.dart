@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/models/work.dart';
 import '../../../core/repositories/work_repository.dart';
 import '../../../shared/widgets/cos_ui.dart';
+import 'work_icon.dart';
 
 class WorkMultiSelector extends ConsumerStatefulWidget {
   const WorkMultiSelector({
@@ -575,7 +576,7 @@ class _SelectedWorkChipState extends State<_SelectedWorkChip> {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.check_circle, color: widget.color, size: 16),
+              WorkIcon(name: widget.work.name),
               const SizedBox(width: 7),
               Flexible(
                 child: Text(
@@ -660,18 +661,27 @@ class _WorkSuggestionPanel extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 for (final entry in suggestions.indexed)
-                  CosReveal(
-                    delay: Duration(milliseconds: 30 * entry.$1),
-                    offset: const Offset(0, 6),
-                    child: ActionChip(
-                      avatar: const Icon(Icons.add, size: 16),
-                      label: Text(entry.$2.name),
-                      onPressed: () => onSelect(entry.$2),
+                  Padding(
+                    padding: EdgeInsets.only(top: entry.$1 == 0 ? 0 : 6),
+                    child: ListTile(
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                      minTileHeight: 48,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(CosUi.radiusMd),
+                        side: BorderSide(color: scheme.outlineVariant),
+                      ),
+                      leading: WorkIcon(name: entry.$2.name),
+                      title: Text(entry.$2.name),
+                      trailing: Icon(
+                        Icons.add,
+                        size: 18,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                      onTap: () => onSelect(entry.$2),
                     ),
                   ),
               ],

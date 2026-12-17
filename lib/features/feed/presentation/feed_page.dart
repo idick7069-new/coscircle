@@ -502,6 +502,7 @@ class _FeedPostCardState extends ConsumerState<FeedPostCard> {
         ? null
         : ref.watch(_feedOwnProfileProvider).asData?.value;
     final mine = p.flag('isMe') || profile?.id == p.authorId;
+    final canDelete = mine || p.flag('canDelete');
     final image = p.isBooking ? p.text('outfitImageUrl') : '';
     final images = [if (image.isNotEmpty && !p.cancelled) image, ...p.images];
     return CosCard(
@@ -574,7 +575,10 @@ class _FeedPostCardState extends ConsumerState<FeedPostCard> {
                     return;
                   }
                   if (value == 'delete' &&
-                      await feedConfirm(context, '刪除這篇貼文？')) {
+                      await feedConfirm(
+                        context,
+                        mine ? '刪除這篇貼文？' : '以管理員身分刪除這篇貼文？',
+                      )) {
                     await _action(
                       () => ref.read(feedRepositoryProvider).remove(p.id),
                     );
@@ -587,9 +591,10 @@ class _FeedPostCardState extends ConsumerState<FeedPostCard> {
                       value: 'comments',
                       child: Text(p.commentsEnabled ? '關閉留言' : '開啟留言'),
                     ),
-                    const PopupMenuItem(value: 'delete', child: Text('刪除貼文')),
                   ] else
                     const PopupMenuItem(value: 'report', child: Text('檢舉貼文')),
+                  if (canDelete)
+                    const PopupMenuItem(value: 'delete', child: Text('刪除貼文')),
                 ],
               ),
             ],

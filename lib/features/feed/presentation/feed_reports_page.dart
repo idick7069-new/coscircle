@@ -20,9 +20,61 @@ final _reports = FutureProvider.autoDispose<List<Map<String, dynamic>>>((
 
 class FeedReportsPage extends ConsumerWidget {
   const FeedReportsPage({super.key});
+
+  Future<void> _removePostById(BuildContext context, WidgetRef ref) async {
+    var postId = '';
+    final id = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setState) => AlertDialog(
+          title: const Text('刪除指定貼文'),
+          content: TextField(
+            autofocus: true,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(labelText: '貼文編號'),
+            onChanged: (value) => setState(() => postId = value.trim()),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: RegExp(r'^[1-9]\d{0,19}$').hasMatch(postId)
+                  ? () => Navigator.pop(dialogContext, postId)
+                  : null,
+              child: const Text('確認刪除'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (id == null || !context.mounted) return;
+    try {
+      await ref.read(feedRepositoryProvider).remove(id);
+      if (!context.mounted) return;
+      ref.invalidate(feedRevisionProvider);
+      ref.invalidate(_reports);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('已刪除貼文 #$id')));
+    } catch (error) {
+      if (context.mounted) feedError(context, error);
+    }
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) => Scaffold(
-    appBar: AppBar(title: const Text('動態檢舉審核')),
+    appBar: AppBar(
+      title: const Text('動態檢舉審核'),
+      actions: [
+        IconButton(
+          tooltip: '依貼文編號刪除',
+          onPressed: () => _removePostById(context, ref),
+          icon: const Icon(Icons.delete_outline),
+        ),
+      ],
+    ),
     body: ref
         .watch(_reports)
         .when(
@@ -53,6 +105,7 @@ class FeedReportsPage extends ConsumerWidget {
                           Text(
                             '#${r['id']} · ${r['commentId'] == null ? '貼文' : '留言'} · ${r['reason']}',
                           ),
+                          Text('貼文 #${r['postId']}'),
                           Text(r['details']?.toString() ?? ''),
                           const SizedBox(height: 8),
                           _ReportEvidence(value: r['evidence']),

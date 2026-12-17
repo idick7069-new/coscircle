@@ -89,6 +89,7 @@ flutter:
   assets:
     - assets/illustrations/
     - assets/brand/
+    - assets/work_icons/
     - assets/mimi/cute-v1/
     - assets/fonts/LICENSE-FusionPixel.txt
   fonts:

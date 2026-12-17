@@ -97,6 +97,29 @@ test('images must belong to author; only owners edit or remove posts',async()=>{
  const f=fixture();try{const name='00000000-0000-4000-8000-000000000001.png',url='https://coscircle.app/uploads/'+name;f.db.prepare('INSERT INTO account_uploads VALUES(?,2)').run(name);await assert.rejects(f.service.create('1',post({images:[url]})),{code:'feed_image_not_owned'});const p=await f.service.create('2',post({images:[url]}));assert.deepEqual((await f.service.detail('2',p.id)).images,[url]);await assert.rejects(f.service.update('1',p.id,post()),{code:'feed_owner_required'});await f.service.remove('2',p.id);await assert.rejects(f.service.detail('1',p.id),{code:'feed_post_not_found'});
  }finally{f.db.close();}
 });
+test('admins can remove any post by ID without expanding its audience or editing rights', async () => {
+ const f = fixture();
+ try {
+  f.db.exec('UPDATE users SET is_admin=1 WHERE id=3');
+  const publicPost = await f.service.create('1',post());
+  const privatePost = await f.service.create('1',post({visibility:'circle',circleId:'1'}));
+  assert.equal((await asUser(f.db,3,()=>f.service.detail('3',publicPost.id))).canDelete,1);
+  assert.equal((await asUser(f.db,2,()=>f.service.detail('2',publicPost.id))).canDelete,0);
+  await assert.rejects(asUser(f.db,2,()=>f.service.remove('2',publicPost.id)),{code:'feed_owner_required'});
+  await assert.rejects(asUser(f.db,2,()=>f.service.remove('2',privatePost.id)),{code:'feed_owner_required'});
+  await assert.rejects(asUser(f.db,3,()=>f.service.detail('3',privatePost.id)),{code:'feed_post_not_found'});
+  await assert.rejects(asUser(f.db,3,()=>f.service.update('3',publicPost.id,post())),{code:'feed_owner_required'});
+  await asUser(f.db,3,()=>f.service.remove('3',privatePost.id));
+  await assert.rejects(f.service.detail('1',privatePost.id),{code:'feed_post_not_found'});
+  await asUser(f.db,3,async () => {
+   f.db.exec('UPDATE users SET is_admin=0 WHERE id=3');
+   await assert.rejects(f.service.remove('3',publicPost.id),{code:'feed_post_not_found'});
+  });
+  assert.equal((await f.service.detail('1',publicPost.id)).id,publicPost.id);
+ } finally {
+  f.db.close();
+ }
+});
 test('reports are deduplicated, preserve evidence, reject stale removal and allow reviewed takedown',async()=>{
  const f=fixture();try{const p=await f.service.create('1',post());const r=await f.service.report('2',p.id,{reason:'harassment',details:'QA evidence'});assert.equal((await f.service.report('2',p.id,{reason:'harassment'})).id,r.id);
  assert.equal(JSON.parse(f.db.prepare('SELECT evidence_json FROM social_reports WHERE id=?').get(Number(r.id)).evidence_json).body,'同坑一起聊');

@@ -681,6 +681,92 @@ void main() {
     },
   );
 
+  testWidgets(
+    'background upload supports cancellation, replacement and removal',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 2400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final event = _event();
+      final picker = _ShareImagePicker()..cancelled = true;
+      await tester.pumpWidget(
+        _host(
+          EventBookingSharePage(
+            event: event,
+            bookings: [_participant(1)],
+            imagePicker: picker,
+          ),
+          _Events(event),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final image = find.byKey(const ValueKey('share-background-image'));
+      Future<void> pick(String label) async {
+        final button = find.text(label);
+        await tester.ensureVisible(button);
+        await tester.tap(button);
+        for (var i = 0; i < 30; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+      }
+
+      await pick('上傳底圖');
+      expect(image, findsNothing);
+      picker.cancelled = false;
+      await pick('上傳底圖');
+      expect(image, findsOneWidget);
+      final previous = tester.widget<Image>(image).image;
+      picker.invalid = true;
+      await pick('更換底圖');
+      expect(tester.widget<Image>(image).image, previous);
+      expect(find.textContaining('讀取底圖失敗：'), findsOneWidget);
+      await tester.ensureVisible(find.text('移除底圖'));
+      await tester.tap(find.text('移除底圖'));
+      await tester.pumpAndSettle();
+      expect(image, findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'short text backgrounds hug their text instead of filling a row',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 2400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final event = _event();
+      await tester.pumpWidget(
+        _host(
+          EventBookingSharePage(
+            event: event,
+            bookings: [_participant(1, message: '嗨')],
+          ),
+          _Events(event),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final field = _labelFields().first;
+      await tester.ensureVisible(field);
+      await tester.enterText(field, '涼');
+      await tester.pumpAndSettle();
+      final label = find.byKey(const ValueKey('share-label-background-1'));
+      final note = find.byKey(const ValueKey('share-message-background'));
+      expect(tester.getSize(label).width, lessThan(150));
+      expect(tester.getSize(note).width, lessThan(150));
+      final shortWidth = tester.getSize(label).width;
+      await tester.enterText(field, '山田涼');
+      await tester.pumpAndSettle();
+      expect(tester.getSize(label).width, greaterThan(shortWidth));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('Q10 sharing selected layer exports the clean painted PNG', (
     tester,
   ) async {
@@ -749,6 +835,58 @@ void main() {
     }
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('share-photo-1')), findsOneWidget);
+    final scroll = tester.widget<ListView>(find.byType(ListView)).controller!;
+    scroll.jumpTo(0);
+    await tester.pumpAndSettle();
+    for (final theme in [
+      ('冷調微光', AppTheme.morandi),
+      ('白晝像素', AppTheme.whitePixel),
+      ('午夜像素', AppTheme.dark),
+      ('白晝像素', AppTheme.whitePixel),
+    ]) {
+      final chip = find.widgetWithText(ChoiceChip, theme.$1);
+      await tester.tap(chip, warnIfMissed: true);
+      await tester.pumpAndSettle();
+      final title = find.descendant(
+        of: _canvas(),
+        matching: find.text('CosCircle Meetup Pass'),
+      );
+      expect(
+        tester.widget<Text>(title).style!.color,
+        theme.$2.colorScheme.secondary,
+      );
+      final label = find.byKey(const ValueKey('share-label-background-1'));
+      expect(
+        (tester.widget<DecoratedBox>(label).decoration as BoxDecoration).color,
+        theme.$2.colorScheme.surface,
+      );
+    }
+    final photo = find.byKey(const ValueKey('share-photo-1'));
+    await tester.tap(photo);
+    await tester.pumpAndSettle();
+    final rotateRight = find.byTooltip('向右旋轉 15°');
+    final rotateLeft = find.byTooltip('向左旋轉 15°');
+    Transform layerTransform(Finder layer) => tester.widget<Transform>(
+      find.ancestor(of: layer, matching: find.byType(Transform)).first,
+    );
+    await tester.ensureVisible(rotateRight);
+    await tester.tap(rotateRight);
+    await tester.pumpAndSettle();
+    expect(layerTransform(photo).transform.entry(1, 0), closeTo(0.2588, 0.001));
+
+    final label = find.byKey(const ValueKey('share-label-background-1'));
+    scroll.jumpTo(0);
+    await tester.pumpAndSettle();
+    await tester.tap(label);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(rotateLeft);
+    await tester.tap(rotateLeft);
+    await tester.pumpAndSettle();
+    expect(
+      layerTransform(label).transform.entry(1, 0),
+      closeTo(-0.2588, 0.001),
+    );
+    expect(layerTransform(photo).transform.entry(1, 0), closeTo(0.2588, 0.001));
     final noteNone = find.text('無').first;
     await tester.ensureVisible(noteNone);
     await tester.tap(noteNone);
@@ -766,7 +904,7 @@ void main() {
           .color,
       Colors.transparent,
     );
-    await tester.ensureVisible(_canvas());
+    scroll.jumpTo(0);
     await tester.pumpAndSettle();
     final note = find.descendant(of: _canvas(), matching: find.text('匯出備註'));
     await tester.tap(note);
